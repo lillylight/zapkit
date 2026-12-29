@@ -45,7 +45,6 @@ The app uses Nostr Wallet Connect (NWC). Wallets that support it include [Alby H
 NETWORK=signet
 MEMPOOL_API=https://mutinynet.com/api
 ESPLORA_SERVER=https://mutinynet.com/api
-LDK_GOSSIP_SOURCE=https://rgs.mutinynet.com/snapshot
 ```
 
 For a private network on your own machine (Linux x86_64), run `npm run regtest:up`. It starts bitcoind, two LND nodes and two Alby Hubs, and writes their connection details to `/tmp/zapkit-regtest/regtest.env`. `npm run regtest:down` removes it all.
