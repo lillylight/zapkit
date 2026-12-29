@@ -32,10 +32,11 @@ export function LlmPanel({ onChange }: { onChange: (session: LlmSession | undefi
 
   return (
     <section className="llm-panel" aria-labelledby="llm-title">
+      <p className="eyebrow">Language model</p>
       <h2 id="llm-title">Your language model key</h2>
       <p>
-        Agents decide with a real language model. Paste <strong>your own API key</strong>. ZapKit keeps it in this browser
-        tab for this session only, sends it when an agent runs, and never stores it in the database or writes it to logs.
+        Paste <strong>your own API key</strong>. It stays in this browser tab for this session, is sent only when an agent
+        runs, and is never stored or written to logs.
       </p>
       <form
         className="form"
@@ -87,7 +88,7 @@ export function LlmPanel({ onChange }: { onChange: (session: LlmSession | undefi
           }
         />
         <div className="actions">
-          <button type="submit">{saved ? "Update session key" : "Use this key for this session"}</button>
+          <button type="submit">{saved ? "Update session key" : "Use this key"}</button>
           {saved && (
             <button
               type="button"
