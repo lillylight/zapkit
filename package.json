@@ -1,0 +1,47 @@
+{
+  "name": "zapkit",
+  "version": "0.1.0",
+  "description": "Lightning Network payments for AI agents: invoices, budgets, L402 pay-per-request, MCP tools, and a demo marketplace.",
+  "type": "module",
+  "private": true,
+  "license": "MIT",
+  "author": "Lloyd Situmbeko",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "dev": "next dev --port 3000",
+    "build": "next build",
+    "start": "next start --port 3000",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit",
+    "mcp": "tsx mcp/server.ts",
+    "example": "tsx examples/agent-pays-agent.ts"
+  },
+  "keywords": [
+    "lightning",
+    "bitcoin",
+    "l402",
+    "nwc",
+    "ai-agents",
+    "mcp"
+  ],
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "next": "^15.5.31",
+    "nostr-tools": "^2.27.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "undici": "^8.14.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "tsx": "^4.23.16",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2"
+  }
+}
