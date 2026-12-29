@@ -4,7 +4,7 @@ import "./globals.css";
 export const metadata: Metadata = {
   title: "ZapKit: Lightning payments for AI agents",
   description:
-    "Give AI agents Lightning wallets, spending limits and things to sell. Works with any Nostr Wallet Connect wallet.",
+    "Give AI agents Lightning wallets, spending limits, your own language-model key, and things to sell.",
   icons: { icon: "/favicon.svg" },
 };
 

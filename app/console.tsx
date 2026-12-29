@@ -4,8 +4,19 @@ import { useCallback, useEffect, useState } from "react";
 import type { AgentView, ServiceView, StateView } from "@/lib/types";
 import { AgentCard } from "./agent-card";
 import { api, formatSats } from "./api";
-import { AgentDialog, BuyDialog, InvoiceDialog, PayDialog, PaymentDialog, ServiceDialog } from "./dialogs";
+import {
+  AgentDialog,
+  BuyDialog,
+  InvoiceDialog,
+  PayDialog,
+  PaymentDialog,
+  RunDialog,
+  RunResultDialog,
+  ServiceDialog,
+} from "./dialogs";
 import { Feed } from "./feed";
+import { LlmPanel } from "./llm-panel";
+import type { LlmSession } from "./llm-session";
 import { ServiceList } from "./service-list";
 
 export type OpenDialog =
@@ -14,6 +25,8 @@ export type OpenDialog =
   | { type: "invoice"; agent: AgentView }
   | { type: "pay"; agent: AgentView }
   | { type: "buy"; service?: ServiceView; agent?: AgentView }
+  | { type: "run"; agent: AgentView }
+  | { type: "agent-run"; id: string }
   | { type: "payment"; id: string };
 
 const REFRESH_MS = 5_000;
@@ -23,6 +36,7 @@ export function Console() {
   const [state, setState] = useState<StateView>();
   const [error, setError] = useState("");
   const [dialog, setDialog] = useState<OpenDialog>();
+  const [llm, setLlm] = useState<LlmSession>();
 
   const reload = useCallback(async () => {
     try {
@@ -85,6 +99,8 @@ export function Console() {
         </p>
       )}
 
+      <LlmPanel onChange={setLlm} />
+
       {agents.length === 0 ? (
         <Welcome canManage={viewer.canManage} onAdd={() => setDialog({ type: "agent" })} />
       ) : (
@@ -114,18 +130,31 @@ export function Console() {
                 </div>
                 <div className="agents">
                   {agents.map((agent) => (
-                    <AgentCard key={agent.id} agent={agent} paymentCount={settled.length} open={setDialog} reload={reload} />
+                    <AgentCard
+                      key={agent.id}
+                      agent={agent}
+                      paymentCount={settled.length}
+                      canRun={Boolean(llm?.apiKey)}
+                      open={setDialog}
+                      reload={reload}
+                    />
                   ))}
                 </div>
               </section>
               <ServiceList agents={agents} services={services} open={setDialog} reload={reload} />
             </div>
-            <Feed agents={agents} payments={payments} open={setDialog} />
+            <Feed agents={agents} payments={payments} runs={state.runs} open={setDialog} />
           </div>
         </>
       )}
 
       {dialog?.type === "agent" && <AgentDialog agent={dialog.agent} onClose={close} onDone={done} />}
+      {dialog?.type === "run" && (
+        <RunDialog agent={dialog.agent} session={llm} onClose={close} onDone={done} reload={reload} />
+      )}
+      {dialog?.type === "agent-run" && (
+        <RunResultDialog run={state.runs.find((run) => run.id === dialog.id)} agents={agents} onClose={close} />
+      )}
       {dialog?.type === "service" && <ServiceDialog agents={agents} agent={dialog.agent} onClose={close} onDone={done} />}
       {dialog?.type === "invoice" && <InvoiceDialog agent={dialog.agent} onClose={close} onPayment={showPayment} />}
       {dialog?.type === "pay" && <PayDialog agent={dialog.agent} onClose={close} onPayment={showPayment} reload={reload} />}
@@ -149,7 +178,7 @@ function Header() {
   return (
     <header className="hero">
       <h1>ZapKit</h1>
-      <p className="lede">Give your AI agents Lightning wallets, spending limits and things to sell.</p>
+      <p className="lede">Give your AI agents Lightning wallets, spending limits, a language model, and things to sell.</p>
     </header>
   );
 }
@@ -178,6 +207,7 @@ function Welcome({ canManage, onAdd }: { canManage: boolean; onAdd: () => void }
           Create a new app connection there. Give it its own small budget, so the wallet also limits what an agent can spend.
         </li>
         <li>Copy the connection string and add it here. Wallets on Bitcoin test networks work too.</li>
+        <li>Add your own language-model API key above. The agent uses that key to decide what to buy or sell.</li>
       </ol>
       <button type="button" onClick={onAdd} disabled={!canManage}>
         Add agent

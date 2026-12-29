@@ -2,7 +2,8 @@
 
 import QRCode from "qrcode";
 import { useEffect, useRef, useState } from "react";
-import { SERVICE_KINDS, type AgentView, type PaymentView, type ServiceKind, type ServiceView } from "@/lib/types";
+import { SERVICE_KINDS, type AgentRunView, type AgentView, type PaymentView, type ServiceKind, type ServiceView } from "@/lib/types";
+import type { LlmSession } from "./llm-session";
 import { api, formatSats } from "./api";
 import { statusLabel } from "./feed";
 import { ActionForm, CopyButton, Dialog, Field, SatsField, numberFrom } from "./ui";
@@ -21,6 +22,7 @@ export function AgentDialog({ agent, onClose, onDone }: Close & { agent?: AgentV
           const walletConnection = String(values.get("walletConnection")).trim();
           const body = {
             name: String(values.get("name")),
+            instructions: String(values.get("instructions") ?? ""),
             maxPaymentSats: numberFrom(values, "maxPaymentSats"),
             dailyLimitSats: numberFrom(values, "dailyLimitSats"),
             totalLimitSats: numberFrom(values, "totalLimitSats"),
@@ -31,6 +33,16 @@ export function AgentDialog({ agent, onClose, onDone }: Close & { agent?: AgentV
         }}
       >
         <Field label="Name" name="name" required maxLength={60} defaultValue={agent?.name} placeholder="Research agent" />
+        <label className="field">
+          Instructions for the language model (optional)
+          <textarea
+            name="instructions"
+            rows={3}
+            maxLength={2000}
+            defaultValue={agent?.instructions}
+            placeholder="Buy useful data under the spending limits. Do not pay more than 20 sats for one item."
+          />
+        </label>
         <Field
           label={agent ? "Replace the wallet connection (optional)" : "Wallet connection string"}
           name="walletConnection"
@@ -215,6 +227,100 @@ export function BuyDialog({
           </select>
         </label>
       </ActionForm>
+    </Dialog>
+  );
+}
+
+export function RunDialog({
+  agent,
+  session,
+  onClose,
+  onDone,
+  reload,
+}: Close & Reload & { agent: AgentView; session?: LlmSession; onDone: () => Promise<void> }) {
+  return (
+    <Dialog title={`Run ${agent.name}`} onClose={onClose}>
+      <p>
+        The language model uses <strong>your API key</strong> for this session. It can spend from this agent&apos;s wallet,
+        within the limits you set. Payments are real.
+      </p>
+      <ActionForm
+        submitLabel="Ask the agent to act"
+        busyLabel="The model is deciding..."
+        onSubmit={async (values) => {
+          if (!session?.apiKey) throw new Error("Add your own API key first");
+          await reloadOnError(
+            api(`agents/${agent.id}/run`, "POST", {
+              task: values.get("task"),
+              provider: session.provider,
+              model: session.model,
+            }, { "X-Zapkit-Llm-Key": session.apiKey }),
+            reload,
+          );
+          await onDone();
+        }}
+      >
+        <label className="field">
+          Task
+          <textarea
+            name="task"
+            required
+            rows={4}
+            maxLength={2000}
+            placeholder="Look at what is for sale. If another agent sells something for 10 sats or less, buy it."
+          />
+        </label>
+      </ActionForm>
+    </Dialog>
+  );
+}
+
+export function RunResultDialog({
+  run,
+  agents,
+  onClose,
+}: Close & { run?: AgentRunView; agents: AgentView[] }) {
+  if (!run) {
+    return (
+      <Dialog title="Agent run" onClose={onClose}>
+        <p>That run is no longer in the recent list.</p>
+      </Dialog>
+    );
+  }
+  const agentName = agents.find((agent) => agent.id === run.agentId)?.name ?? "Removed agent";
+  return (
+    <Dialog title={`${agentName} run`} onClose={onClose}>
+      <p className="muted">
+        {run.provider} / {run.model}
+      </p>
+      <p>{run.task}</p>
+      {run.error && <p className="error">{run.error}</p>}
+      {run.summary && (
+        <>
+          <h3>Result</h3>
+          <pre>{run.summary}</pre>
+        </>
+      )}
+      {run.steps.length > 0 && (
+        <>
+          <h3>What the model did</h3>
+          <ol className="run-steps">
+            {run.steps.map((step, index) => (
+              <li key={index}>
+                {step.kind === "message" ? (
+                  <pre>{step.text}</pre>
+                ) : (
+                  <>
+                    <strong>{step.name}</strong>
+                    <pre>{JSON.stringify(step.arguments, null, 2)}</pre>
+                    <pre>{step.result}</pre>
+                  </>
+                )}
+              </li>
+            ))}
+          </ol>
+        </>
+      )}
     </Dialog>
   );
 }

@@ -144,11 +144,27 @@ button.link {
   outline-offset: 2px;
 }
 
+.llm-panel,
 .welcome {
   max-width: 68ch;
   padding: 24px;
   border: 1px solid var(--line);
   background: var(--bg-card);
+}
+
+.llm-panel {
+  max-width: none;
+  margin-bottom: 24px;
+}
+
+.llm-panel > * + * {
+  margin-top: 16px;
+}
+
+.run-steps {
+  display: grid;
+  gap: 12px;
+  padding-left: 22px;
 }
 
 .welcome > * + * {

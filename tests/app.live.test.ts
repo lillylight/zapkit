@@ -5,6 +5,7 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import type { AgentView, PaymentView, ServiceView, StateView } from "../lib/types";
 import { NwcBackend, readL402Challenge, formatAuthorization } from "../src/index";
+import { encodeInvoice } from "./support/invoice";
 
 const { ZAPKIT_URL, LIVE_NWC_BUYER, LIVE_NWC_SELLER } = process.env;
 
@@ -116,8 +117,9 @@ describe.skipIf(!ZAPKIT_URL || !LIVE_NWC_BUYER || !LIVE_NWC_SELLER)("the app", {
   it("gives the budget back when a payment fails", async () => {
     const before = await agent(buyer);
     await call("PATCH", `agents/${buyer}`, limits(500_000, 900_000));
-    const { data: invoice } = await call<PaymentView>("POST", `agents/${seller}/invoices`, { amountSats: 99_000 });
-    const failed = await call("POST", `agents/${buyer}/payments`, { destination: invoice.bolt11 });
+    // An invoice no wallet issued, so the payment fails even when the buyer is well funded.
+    const invoice = encodeInvoice({ hrp: "lnbcrt990u", paymentHash: "11".repeat(32), fresh: true });
+    const failed = await call("POST", `agents/${buyer}/payments`, { destination: invoice });
     expect(failed.status, JSON.stringify(failed.data)).toBe(402);
     expect((await agent(buyer)).spentTodaySats).toBe(before.spentTodaySats);
   });

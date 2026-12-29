@@ -1,6 +1,7 @@
 export type AgentView = {
   id: string;
   name: string;
+  instructions: string;
   network: string;
   walletAlias: string | null;
   maxPaymentSats: number;
@@ -44,11 +45,29 @@ export type PaymentView = {
   result: string | null;
 };
 
+export type AgentRunStep =
+  | { kind: "message"; text: string }
+  | { kind: "tool"; name: string; arguments: Record<string, unknown>; result: string };
+
+export type AgentRunView = {
+  id: string;
+  agentId: string;
+  task: string;
+  status: "running" | "done" | "failed";
+  provider: string;
+  model: string;
+  summary: string | null;
+  steps: AgentRunStep[];
+  error: string | null;
+  createdAt: number;
+};
+
 export type StateView = {
   viewer: { name: string; canManage: boolean };
   agents: AgentView[];
   services: ServiceView[];
   payments: PaymentView[];
+  runs: AgentRunView[];
 };
 
 export const SERVICE_KINDS = {

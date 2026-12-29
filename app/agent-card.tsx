@@ -8,11 +8,13 @@ import type { OpenDialog } from "./console";
 export function AgentCard({
   agent,
   paymentCount,
+  canRun,
   open,
   reload,
 }: {
   agent: AgentView;
   paymentCount: number;
+  canRun: boolean;
   open: (dialog: OpenDialog) => void;
   reload: () => Promise<void>;
 }) {
@@ -69,8 +71,12 @@ export function AgentCard({
           ? "."
           : `, and ${agent.spentTotalSats.toLocaleString("en")} of ${formatSats(agent.totalLimitSats)} in total.`}
       </p>
+      {agent.instructions && <p className="muted">{agent.instructions}</p>}
       <div className="actions">
-        <button type="button" className="small" onClick={() => open({ type: "pay", agent })}>
+        <button type="button" className="small" disabled={!canRun} title={canRun ? undefined : "Add your API key first"} onClick={() => open({ type: "run", agent })}>
+          Run with model
+        </button>
+        <button type="button" className="ghost small" onClick={() => open({ type: "pay", agent })}>
           Pay
         </button>
         <button type="button" className="ghost small" onClick={() => open({ type: "invoice", agent })}>
