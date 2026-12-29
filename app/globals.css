@@ -21,9 +21,9 @@
 body {
   margin: 0;
   min-height: 100vh;
-  background: radial-gradient(1200px 500px at 10% -10%, rgba(232, 162, 58, 0.12), transparent 55%) var(--bg);
+  background: var(--bg);
   color: var(--ink);
-  font: 16px/1.45 "Source Sans 3", "Segoe UI", sans-serif;
+  font: 15px/1.5 "Source Sans 3", "Segoe UI", sans-serif;
 }
 
 h1,
@@ -46,17 +46,21 @@ h3 {
 }
 
 h1 {
-  font-size: clamp(40px, 6vw, 60px);
-  line-height: 1.1;
+  font-size: clamp(26px, 3.4vw, 34px);
+  line-height: 1.15;
   letter-spacing: -0.03em;
+  font-weight: 500;
 }
 
 h2 {
-  font-size: 26px;
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
 }
 
 h3 {
-  font-size: 20px;
+  font-size: 16px;
+  font-weight: 600;
 }
 
 a {
@@ -64,19 +68,56 @@ a {
 }
 
 .shell {
-  width: min(1180px, calc(100% - 32px));
+  width: min(980px, calc(100% - 32px));
   margin: 0 auto;
-  padding: 28px 0 64px;
+  padding: 28px 0 56px;
 }
 
 .hero {
-  margin-bottom: 24px;
+  max-width: 40rem;
+  margin-bottom: 22px;
+}
+
+.brand {
+  margin-bottom: 8px;
+  color: var(--amber);
+  font-family: var(--serif);
+  font-size: 15px;
+  font-weight: 650;
+  letter-spacing: 0.04em;
 }
 
 .lede {
-  margin-top: 6px;
+  margin-top: 8px;
   color: var(--muted);
-  font-size: 18px;
+  font-size: 16px;
+  line-height: 1.45;
+}
+
+.eyebrow {
+  margin-bottom: 4px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.landing {
+  display: grid;
+  grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.08fr);
+  gap: 14px;
+  align-items: stretch;
+}
+
+.landing .welcome,
+.landing .llm-panel {
+  display: flex;
+  flex-direction: column;
+}
+
+.landing .welcome button {
+  margin-top: auto;
 }
 
 .muted,
@@ -144,21 +185,52 @@ button.link {
   outline-offset: 2px;
 }
 
+.llm-panel,
 .welcome {
-  max-width: 68ch;
-  padding: 24px;
+  padding: 18px;
   border: 1px solid var(--line);
   background: var(--bg-card);
 }
 
+.llm-panel {
+  margin-bottom: 18px;
+}
+
+.landing .llm-panel,
+.landing .welcome {
+  margin-bottom: 0;
+}
+
+.llm-panel > * + *,
 .welcome > * + * {
-  margin-top: 16px;
+  margin-top: 10px;
+}
+
+.llm-panel h2,
+.welcome h2 {
+  margin-top: 0;
+}
+
+.run-steps {
+  display: grid;
+  gap: 12px;
+  padding-left: 22px;
 }
 
 .welcome ol {
   display: grid;
-  gap: 8px;
-  padding-left: 22px;
+  gap: 6px;
+  padding-left: 18px;
+  color: var(--muted);
+}
+
+.welcome li {
+  padding-left: 2px;
+}
+
+.welcome button {
+  align-self: start;
+  margin-top: 14px;
 }
 
 .stats {
@@ -365,7 +437,7 @@ dialog > * + * {
 
 .form {
   display: grid;
-  gap: 16px;
+  gap: 12px;
 }
 
 .field {
@@ -435,12 +507,29 @@ pre {
 }
 
 @media (max-width: 860px) {
-  .board {
+  .board,
+  .landing {
     grid-template-columns: minmax(0, 1fr);
   }
 
   .stats dd {
     font-size: 18px;
+  }
+}
+
+@media (max-width: 480px) {
+  .shell {
+    width: min(980px, calc(100% - 24px));
+    padding-top: 20px;
+  }
+
+  .hero {
+    margin-bottom: 16px;
+  }
+
+  .llm-panel,
+  .welcome {
+    padding: 14px;
   }
 }
 

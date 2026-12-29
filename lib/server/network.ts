@@ -79,6 +79,26 @@ export const PublicWebSocket = class extends UndiciWebSocket {
   }
 } as unknown as typeof WebSocket;
 
+const loopback = new Set(["127.0.0.1", "localhost", "::1"]);
+
+/** Local development may talk to a regtest wallet relay. A published app never does. */
+const LocalOrPublicWebSocket = class extends UndiciWebSocket {
+  constructor(url: string | URL) {
+    const parsed = new URL(url);
+    const host = parsed.hostname.replace(/^\[|\]$/g, "");
+    if (loopback.has(host) && (parsed.protocol === "ws:" || parsed.protocol === "wss:")) {
+      super(parsed);
+      return;
+    }
+    super(assertPublicUrl(url, "wss:"), { dispatcher });
+  }
+} as unknown as typeof WebSocket;
+
+export function walletWebSocket(): typeof WebSocket {
+  if (process.env.CURSOR_APP_ID || process.env.NODE_ENV === "production") return PublicWebSocket;
+  return LocalOrPublicWebSocket;
+}
+
 export const publicFetch = ((url: string | URL, init?: RequestInit) =>
   undiciFetch(assertPublicUrl(url, "https:"), {
     ...(init as object),

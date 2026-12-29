@@ -1,7 +1,7 @@
 {
   "name": "zapkit",
-  "version": "0.2.0",
-  "description": "Lightning payments for AI agents: real wallets, spending limits, L402 paid endpoints and an MCP server.",
+  "version": "0.3.0",
+  "description": "Lightning payments for AI agents: real wallets, spending limits, language-model decisions, L402 paid endpoints and an MCP server.",
   "type": "module",
   "private": true,
   "license": "MIT",

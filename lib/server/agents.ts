@@ -5,7 +5,7 @@ import type { AgentView } from "../types";
 import { sql } from "./db";
 import { HttpError, sats, text } from "./http";
 import { decryptConnection, encryptConnection } from "./keys";
-import { PublicWebSocket } from "./network";
+import { walletWebSocket } from "./network";
 
 /** Leaves room to record the outcome before the 60 second limit of a request. */
 const PAY_TIMEOUT_MS = 35_000;
@@ -16,14 +16,25 @@ const limits = {
   totalLimitSats: sats("The total limit").nullable(),
 };
 const connection = text("The wallet connection", 2_000);
-const createSchema = z.object({ name: text("The name", 60), walletConnection: connection, ...limits });
+const instructions = z.string().trim().max(2_000).default("");
+const createSchema = z.object({
+  name: text("The name", 60),
+  walletConnection: connection,
+  instructions,
+  ...limits,
+});
 const updateSchema = z
-  .object({ name: text("The name", 60), walletConnection: connection, ...limits })
+  .object({
+    name: text("The name", 60),
+    walletConnection: connection,
+    instructions: z.string().trim().max(2_000),
+    ...limits,
+  })
   .partial();
 
 export type AgentRow = AgentView & { walletConnection: string };
 
-const VIEW = `id, name, network, wallet_alias as "walletAlias",
+const VIEW = `id, name, instructions, network, wallet_alias as "walletAlias",
   max_payment_sats::float8 as "maxPaymentSats", daily_limit_sats::float8 as "dailyLimitSats",
   total_limit_sats::float8 as "totalLimitSats",
   (case when spent_day = (now() at time zone 'utc')::date then spent_today_sats else 0 end)::float8 as "spentTodaySats",
@@ -47,7 +58,7 @@ export async function walletOf(agent: Pick<AgentRow, "id" | "walletConnection">)
   return openWallet(await decryptConnection(agent.id, agent.walletConnection));
 }
 
-const openWallet = (url: string) => new NwcBackend(url, { webSocket: PublicWebSocket, payTimeoutMs: PAY_TIMEOUT_MS });
+const openWallet = (url: string) => new NwcBackend(url, { webSocket: walletWebSocket(), payTimeoutMs: PAY_TIMEOUT_MS });
 
 /** Talks to the wallet before anything is saved, so a stored connection is one that worked. */
 async function checkWallet(url: string): Promise<{ network: Network; alias: string | null }> {
@@ -75,13 +86,14 @@ export async function createAgent(owner: string, body: unknown): Promise<{ id: s
   const wallet = await checkWallet(input.walletConnection);
   const id = randomUUID();
   await sql(
-    `insert into agents (id, owner, name, network, wallet_alias, wallet_connection,
+    `insert into agents (id, owner, name, instructions, network, wallet_alias, wallet_connection,
        max_payment_sats, daily_limit_sats, total_limit_sats)
-     values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
     [
       id,
       owner,
       input.name,
+      input.instructions,
       wallet.network,
       wallet.alias,
       await encryptConnection(id, input.walletConnection),
@@ -100,17 +112,19 @@ export async function updateAgent(owner: string, id: string, body: unknown): Pro
   await sql(
     `update agents set
        name = coalesce($3, name),
-       max_payment_sats = coalesce($4, max_payment_sats),
-       daily_limit_sats = coalesce($5, daily_limit_sats),
-       total_limit_sats = case when $6 then $7 else total_limit_sats end,
-       wallet_connection = coalesce($8, wallet_connection),
-       network = coalesce($9, network),
-       wallet_alias = case when $8::text is null then wallet_alias else $10 end
+       instructions = coalesce($4, instructions),
+       max_payment_sats = coalesce($5, max_payment_sats),
+       daily_limit_sats = coalesce($6, daily_limit_sats),
+       total_limit_sats = case when $7 then $8 else total_limit_sats end,
+       wallet_connection = coalesce($9, wallet_connection),
+       network = coalesce($10, network),
+       wallet_alias = case when $9::text is null then wallet_alias else $11 end
      where id = $1 and owner = $2`,
     [
       id,
       owner,
       input.name ?? null,
+      input.instructions ?? null,
       input.maxPaymentSats ?? null,
       input.dailyLimitSats ?? null,
       input.totalLimitSats !== undefined,
