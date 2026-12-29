@@ -222,7 +222,8 @@ export class NwcBackend implements WalletBackend {
       const finish = () => {
         clearTimeout(timer);
         subscription.close();
-        resolve(announced === undefined || announced.includes("nip44_v2") ? "nip44_v2" : "nip04");
+        // NIP-47: a wallet that does not announce an encryption scheme only supports NIP-04.
+        resolve(announced?.includes("nip44_v2") ? "nip44_v2" : "nip04");
       };
       const timer = setTimeout(finish, CONNECT_TIMEOUT_MS);
       const subscription = relay.subscribe([{ kinds: [INFO_KIND], authors: [this.connection.walletPubkey], limit: 1 }], {

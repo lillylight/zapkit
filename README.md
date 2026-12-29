@@ -120,8 +120,8 @@ NWC_URL="nostr+walletconnect://..." L402_ROOT_KEY=$(openssl rand -hex 32) npm ru
 | MCP server | Real payments on Mutinynet, buying from the example seller |
 | LND and LNbits wallets | Real servers on regtest |
 | Lightning addresses | Real payments on Mutinynet, to a local LNURL server and to the public faucet's address |
-| NWC wallets that only support NIP-04 encryption | Not tested |
-| Buying from an outside L402 seller in the app | Not tested |
+| NWC wallets that only support NIP-04 encryption | Alby Hub 1.13.0 on LND 0.17. The wallet sends no encryption tag. Balance, invoices, payment and lookup worked, including through the app |
+| Buying from an outside L402 seller in the app | The app paid a public Aperture server and received the result. A price over the limit was refused |
 | Mainnet | Not tested |
 
 Nothing in the product is simulated. There is no demo mode and no mock wallet: without a wallet, ZapKit does nothing. In development the app signs you in as a local test user.
