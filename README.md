@@ -132,7 +132,7 @@ Nothing in the product is simulated. There is no demo mode and no mock wallet: w
 - Routing fees are only known after a payment, so they can take spending slightly over a limit.
 - Wallet connections are encrypted in the database, but the key is stored in the same database. Someone with a full copy of it can read them, so always set a budget in the wallet too.
 - The example seller remembers used payments in memory, so a restart forgets them.
-- Sign-in uses Grok Bot's app identity. To host the app elsewhere, replace `identify` in `lib/server/http.ts` with your own sign-in.
+- Sign-in uses Grok Bot's app identity. A production copy hosted anywhere else refuses all requests to the console until you replace `identify` in `lib/server/http.ts` with your own sign-in.
 - The code has not had an outside security review.
 
 ## Tests

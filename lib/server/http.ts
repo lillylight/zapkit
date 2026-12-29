@@ -24,6 +24,10 @@ const STATUS_BY_CODE: Record<string, number> = {
 async function identify(request: Request): Promise<Caller | Response> {
   const identity = await requireIdentity(request);
   if (identity instanceof Response) return identity;
+  // Outside Grok Bot there is no sign-in, and every visitor would be the same local user with access to the wallets.
+  if (identity.simulated && process.env.NODE_ENV === "production") {
+    throw new HttpError(403, "This server has no sign-in set up. See Known limits in the README.");
+  }
   // An API key acts for the person who made it. Team keys have no single owner, so they own no agents.
   const userId = identity.kind === "person" ? identity.userId : identity.ownerUserId;
   if (userId === undefined) throw new HttpError(403, "This API key does not belong to a person");
