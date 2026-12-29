@@ -1,23 +1,25 @@
 {
   "name": "zapkit",
-  "version": "0.1.0",
-  "description": "Lightning Network payments for AI agents: invoices, budgets, L402 pay-per-request, MCP tools, and a demo marketplace.",
+  "version": "0.2.0",
+  "description": "Lightning payments for AI agents: real wallets, spending limits, L402 paid endpoints and an MCP server.",
   "type": "module",
   "private": true,
   "license": "MIT",
   "author": "Lloyd Situmbeko",
   "engines": {
-    "node": ">=20"
+    "node": ">=22.19"
   },
   "scripts": {
     "dev": "next dev --port 3000",
-    "build": "next build",
+    "build": "next build && node scripts/migrate.mjs",
     "start": "next start --port 3000",
     "test": "vitest run",
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit",
     "mcp": "tsx mcp/server.ts",
-    "example": "tsx examples/agent-pays-agent.ts"
+    "example:seller": "tsx examples/paid-api.ts",
+    "regtest:up": "bash scripts/regtest.sh up",
+    "regtest:down": "bash scripts/regtest.sh down"
   },
   "keywords": [
     "lightning",
@@ -28,9 +30,12 @@
     "mcp"
   ],
   "dependencies": {
+    "@electric-sql/pglite": "^0.6.4",
     "@modelcontextprotocol/sdk": "^1.32.3",
     "next": "^15.5.31",
     "nostr-tools": "^2.27.0",
+    "pg": "^8.23.1",
+    "qrcode": "^1.5.4",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "undici": "^8.14.1",
@@ -38,6 +43,8 @@
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
+    "@types/pg": "^8.23.1",
+    "@types/qrcode": "^1.5.6",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "tsx": "^4.23.16",

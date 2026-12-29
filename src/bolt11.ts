@@ -1,110 +1,114 @@
-import type { DecodedInvoice } from "./types";
+import { convertBits, decodeBech32 } from "./bech32";
 import { InvoiceError } from "./errors";
+import type { DecodedInvoice, Network } from "./types";
 
-const MOCK_PREFIX = "lnzksim";
+const NETWORKS: Record<string, Network> = {
+  bc: "mainnet",
+  tb: "testnet",
+  tbs: "signet",
+  bcrt: "regtest",
+};
 
-/**
- * Mock invoices are deliberately not BOLT11. They use the `lnzksim` prefix so
- * they cannot be mistaken for a payable mainnet, testnet, or regtest invoice.
- *
- * Format: lnzksim{amountSats}s1p{paymentHash}t{expiresAt}x{nonce}
- */
-export function encodeMockInvoice(params: {
-  amountSats: number;
-  paymentHash: string;
-  expiresAt: number;
-  nonce: string;
-}): string {
-  return `${MOCK_PREFIX}${params.amountSats}s1p${params.paymentHash}t${params.expiresAt}x${params.nonce}`;
-}
+const TIMESTAMP_WORDS = 7;
+const SIGNATURE_WORDS = 104;
+const HASH_WORDS = 52;
+const NODE_ID_WORDS = 53;
+const TAG = { paymentHash: 1, expiry: 6, description: 13, payee: 19, descriptionHash: 23 };
 
-export function isMockInvoice(bolt11: string): boolean {
-  return bolt11.toLowerCase().startsWith(MOCK_PREFIX);
-}
-
-export function decodeMockInvoice(bolt11: string): DecodedInvoice {
-  const match = /^lnzksim(\d+)s1p([0-9a-f]{64})t(\d+)x([0-9a-f]+)$/i.exec(bolt11.trim());
-  if (!match) {
-    throw new InvoiceError("Not a ZapKit mock invoice");
-  }
-  return {
-    bolt11: bolt11.trim(),
-    amountSats: Number(match[1]),
-    paymentHash: match[2].toLowerCase(),
-    expiresAt: Number(match[3]),
-    network: "simulated",
-    simulated: true,
-  };
-}
-
-/**
- * Read the amount from a BOLT11 human-readable part.
- * Supports lnbc, lntb, lnbcrt, and lnsb prefixes with m/u/n/p multipliers.
- * Returns undefined for amountless invoices.
- */
-export function amountSatsFromBolt11(bolt11: string): number | undefined {
-  const invoice = bolt11.trim().toLowerCase();
-  if (isMockInvoice(invoice)) {
-    return decodeMockInvoice(invoice).amountSats;
-  }
-
-  const hrpMatch = /^(lnbc|lntb|lnbcrt|lnsb)(\d+)?([munp])?1/.exec(invoice);
-  if (!hrpMatch) {
-    throw new InvoiceError("Unrecognized Lightning invoice prefix");
-  }
-  if (!hrpMatch[2]) return undefined;
-
-  const digits = hrpMatch[2];
-  const multiplier = hrpMatch[3];
-  // Amount is in BTC * 10^-multiplier, converted to sats (* 1e8).
-  const btc = Number(digits);
-  if (!Number.isFinite(btc)) {
-    throw new InvoiceError("Invalid invoice amount");
-  }
-
-  let sats: number;
+function amountMsats(digits: string, multiplier: string | undefined): number {
+  const value = BigInt(digits);
+  let msats: bigint;
   switch (multiplier) {
     case "m":
-      sats = btc * 100_000;
+      msats = value * 100_000_000n;
       break;
     case "u":
-      sats = btc * 100;
+      msats = value * 100_000n;
       break;
     case "n":
-      sats = btc / 10;
+      msats = value * 100n;
       break;
     case "p":
-      sats = btc / 10_000;
+      if (value % 10n !== 0n) throw new InvoiceError("Invoice amount is smaller than one millisatoshi");
+      msats = value / 10n;
       break;
     default:
-      sats = btc * 100_000_000;
-      break;
+      msats = value * 100_000_000_000n;
   }
-
-  if (!Number.isInteger(sats)) {
-    // Sub-satoshi invoices are rounded up so a budget check never under-counts.
-    return Math.ceil(sats);
+  if (msats <= 0n || msats > BigInt(Number.MAX_SAFE_INTEGER)) {
+    throw new InvoiceError("Invalid invoice amount");
   }
-  return sats;
+  return Number(msats);
 }
 
-export function networkFromBolt11(bolt11: string): string | undefined {
-  const invoice = bolt11.trim().toLowerCase();
-  if (invoice.startsWith("lnbcrt")) return "regtest";
-  if (invoice.startsWith("lntb")) return "testnet";
-  if (invoice.startsWith("lnsb")) return "signet";
-  if (invoice.startsWith("lnbc")) return "mainnet";
-  if (isMockInvoice(invoice)) return "simulated";
-  return undefined;
-}
+const wordsToNumber = (words: number[]) => words.reduce((total, word) => total * 32 + word, 0);
+const wordsToBytes = (words: number[]) => Buffer.from(convertBits(words, 5, 8, false));
 
-export function decodeInvoiceLoose(bolt11: string): DecodedInvoice {
-  const trimmed = bolt11.trim();
-  if (isMockInvoice(trimmed)) return decodeMockInvoice(trimmed);
+/**
+ * Decodes a BOLT11 invoice and checks its bech32 checksum. The payee signature
+ * is not checked here: the paying wallet does that before it sends anything.
+ */
+export function decodeInvoice(input: string): DecodedInvoice {
+  const bolt11 = input.trim().replace(/^lightning:/i, "").toLowerCase();
+  const { hrp, words } = decodeBech32(bolt11);
+  const prefix = /^ln(bcrt|bc|tbs|tb)(?:(\d+)([munp])?)?$/.exec(hrp);
+  if (!prefix || words.length < TIMESTAMP_WORDS + SIGNATURE_WORDS) {
+    throw new InvoiceError("Not a BOLT11 Lightning invoice");
+  }
+  const msats = prefix[2] ? amountMsats(prefix[2], prefix[3]) : undefined;
+  const createdAt = wordsToNumber(words.slice(0, TIMESTAMP_WORDS));
+  const fields = words.slice(TIMESTAMP_WORDS, -SIGNATURE_WORDS);
+
+  let expirySeconds = 3600;
+  let paymentHash: string | undefined;
+  let memo: string | undefined;
+  let payee: string | undefined;
+  let descriptionHash: string | undefined;
+  for (let i = 0; i + 3 <= fields.length; ) {
+    const tag = fields[i];
+    const length = fields[i + 1] * 32 + fields[i + 2];
+    const value = fields.slice(i + 3, i + 3 + length);
+    if (value.length !== length) throw new InvoiceError("Truncated invoice field");
+    i += 3 + length;
+    if (tag === TAG.paymentHash && length === HASH_WORDS) {
+      if (paymentHash) throw new InvoiceError("Invoice has more than one payment hash");
+      paymentHash = wordsToBytes(value).toString("hex");
+    } else if (tag === TAG.descriptionHash && length === HASH_WORDS) {
+      descriptionHash = wordsToBytes(value).toString("hex");
+    } else if (tag === TAG.payee && length === NODE_ID_WORDS) {
+      payee = wordsToBytes(value).toString("hex");
+    } else if (tag === TAG.description) {
+      memo = wordsToBytes(value).toString("utf8");
+    } else if (tag === TAG.expiry) {
+      expirySeconds = wordsToNumber(value);
+    }
+  }
+  if (!paymentHash) throw new InvoiceError("Invoice has no payment hash");
+
   return {
-    bolt11: trimmed,
-    amountSats: amountSatsFromBolt11(trimmed),
-    network: networkFromBolt11(trimmed),
-    simulated: false,
+    bolt11,
+    network: NETWORKS[prefix[1]],
+    paymentHash,
+    amountMsats: msats,
+    amountSats: msats === undefined ? undefined : Math.ceil(msats / 1000),
+    memo,
+    descriptionHash,
+    payee,
+    createdAt,
+    expiresAt: createdAt + expirySeconds,
   };
+}
+
+/** Decodes an invoice that is about to be paid: it must state an amount and must not have expired. */
+export function decodePayableInvoice(
+  input: string,
+  now = Math.floor(Date.now() / 1000),
+): DecodedInvoice & { amountSats: number; amountMsats: number } {
+  const decoded = decodeInvoice(input);
+  const { amountSats, amountMsats: msats } = decoded;
+  if (amountSats === undefined || msats === undefined) {
+    throw new InvoiceError("This invoice does not state an amount, so a budget cannot be applied to it");
+  }
+  if (decoded.expiresAt <= now) throw new InvoiceError("This invoice has expired");
+  return { ...decoded, amountSats, amountMsats: msats };
 }

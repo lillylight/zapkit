@@ -1,47 +1,30 @@
-export { AgentWallet, createAgentWallet } from "./agent-wallet";
-export { SpendingBudget } from "./budget";
-export {
-  amountSatsFromBolt11,
-  decodeInvoiceLoose,
-  decodeMockInvoice,
-  encodeMockInvoice,
-  isMockInvoice,
-  networkFromBolt11,
-} from "./bolt11";
-export { sha256Hex } from "./crypto";
-export { BudgetExceededError, InvoiceError, PaymentError, ZapkitError } from "./errors";
+export { AgentWallet, type AgentWalletOptions } from "./agent-wallet";
 export { createBackendFromEnv } from "./backends/factory";
-export { MockLightningNetwork, MockWalletBackend, getSharedMockNetwork } from "./backends/mock";
-export { LnbitsBackend, lnbitsFromEnv } from "./backends/lnbits";
-export { LndBackend, lndFromEnv } from "./backends/lnd";
-export { NwcBackend, nwcFromEnv, parseNwcUrl } from "./backends/nwc";
+export { LnbitsBackend, lnbitsFromEnv, type LnbitsConfig } from "./backends/lnbits";
+export { LndBackend, lndFromEnv, type LndConfig } from "./backends/lnd";
+export { NwcBackend, nwcFromEnv, parseNwcUrl, type NwcOptions, type WalletInfo } from "./backends/nwc";
+export { decodeInvoice, decodePayableInvoice } from "./bolt11";
+export { FileBudgetStore, MemoryBudgetStore, SpendingBudget, type BudgetState, type BudgetStore } from "./budget";
+export { preimageMatches, sha256Hex } from "./crypto";
 export {
+  BudgetExceededError,
+  InvoiceError,
+  PaymentError,
+  PaymentUnknownError,
+  WalletError,
+  ZapkitError,
+} from "./errors";
+export {
+  L402DeliveryError,
   createL402Challenge,
-  decodeMacaroon,
   formatAuthorization,
-  formatChallengeHeader,
-  mintMacaroon,
-  parseAuthorization,
-  parseChallengeHeader,
-  payL402Challenge,
-  rootKeyFromEnv,
+  formatChallenge,
+  l402Fetch,
+  parseChallenge,
+  readL402Challenge,
   verifyL402Credential,
-  verifyMacaroon,
+  type L402Challenge,
 } from "./l402";
-export { decodeLnurl, encodeLnurl, fetchLnurlInvoice, fetchLnurlPay } from "./lnurl";
-export type {
-  BackendKind,
-  Balance,
-  Budget,
-  BudgetSnapshot,
-  CreateInvoiceParams,
-  DecodedInvoice,
-  Invoice,
-  InvoiceStatus,
-  PaymentResult,
-  PaymentStatus,
-  WalletBackend,
-} from "./types";
-export type { AgentWalletOptions } from "./agent-wallet";
-export type { L402Challenge } from "./l402";
-export type { LnurlPayParams } from "./lnurl";
+export { decodeLnurl, encodeLnurl, fetchLnurlPay, lnurlPayUrl, requestLnurlInvoice } from "./lnurl";
+export { decodeMacaroon, mintMacaroon, verifyMacaroon, type Macaroon } from "./macaroon";
+export type * from "./types";

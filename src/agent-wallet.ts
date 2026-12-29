@@ -1,12 +1,13 @@
-import { amountSatsFromBolt11 } from "./bolt11";
-import { SpendingBudget } from "./budget";
-import { BudgetExceededError, PaymentError } from "./errors";
+import { decodePayableInvoice } from "./bolt11";
+import { SpendingBudget, type BudgetStore } from "./budget";
+import { PaymentUnknownError } from "./errors";
 import type {
+  Balance,
   Budget,
   BudgetSnapshot,
   CreateInvoiceParams,
-  DecodedInvoice,
   Invoice,
+  PaymentLookup,
   PaymentResult,
   WalletBackend,
 } from "./types";
@@ -15,6 +16,8 @@ export interface AgentWalletOptions {
   agentId: string;
   backend: WalletBackend;
   budget?: Budget;
+  /** Where spend is counted. Defaults to memory, which resets when the process restarts. */
+  budgetStore?: BudgetStore;
 }
 
 export class AgentWallet {
@@ -25,62 +28,43 @@ export class AgentWallet {
   constructor(options: AgentWalletOptions) {
     this.agentId = options.agentId;
     this.backend = options.backend;
-    this.spending = new SpendingBudget(options.budget ?? {});
-  }
-
-  get simulated(): boolean {
-    return this.backend.simulated;
-  }
-
-  setBudget(budget: Budget): void {
-    this.spending.setBudget(budget);
+    this.spending = new SpendingBudget(options.budget, options.budgetStore);
   }
 
   getBudget(): BudgetSnapshot {
     return this.spending.snapshot();
   }
 
-  async getBalance() {
+  getBalance(): Promise<Balance> {
     return this.backend.getBalance();
   }
 
-  async createInvoice(params: CreateInvoiceParams): Promise<Invoice> {
+  createInvoice(params: CreateInvoiceParams): Promise<Invoice> {
     return this.backend.createInvoice(params);
   }
 
-  async decodeInvoice(bolt11: string): Promise<DecodedInvoice> {
-    return this.backend.decodeInvoice(bolt11);
-  }
-
-  async lookupInvoice(paymentHash: string): Promise<Invoice> {
+  lookupInvoice(paymentHash: string): Promise<Invoice> {
     return this.backend.lookupInvoice(paymentHash);
   }
 
-  async payInvoice(bolt11: string, options?: { amountSats?: number }): Promise<PaymentResult> {
-    const decoded = await this.backend.decodeInvoice(bolt11);
-    const amountSats = options?.amountSats ?? decoded.amountSats ?? safeAmount(bolt11);
-    if (amountSats === undefined) {
-      throw new PaymentError("Cannot enforce a budget on an amountless invoice without amountSats");
+  lookupPayment(paymentHash: string): Promise<PaymentLookup> {
+    return this.backend.lookupPayment(paymentHash);
+  }
+
+  /**
+   * Pays an invoice within the budget. The amount always comes from the invoice.
+   * When the outcome is unknown the money stays counted as spent.
+   */
+  async payInvoice(bolt11: string): Promise<PaymentResult> {
+    const invoice = decodePayableInvoice(bolt11);
+    const reservation = this.spending.reserve(invoice.amountSats);
+    try {
+      const result = await this.backend.payInvoice(invoice.bolt11);
+      this.spending.addFee(reservation, result.feeSats);
+      return result;
+    } catch (error) {
+      if (!(error instanceof PaymentUnknownError)) this.spending.release(reservation);
+      throw error;
     }
-    this.spending.assertCanSpend(amountSats);
-    const result = await this.backend.payInvoice(bolt11);
-    if (result.status === "succeeded" || result.status === "pending") {
-      this.spending.recordSpend(result.amountSats || amountSats);
-    }
-    return result;
   }
 }
-
-function safeAmount(bolt11: string): number | undefined {
-  try {
-    return amountSatsFromBolt11(bolt11);
-  } catch {
-    return undefined;
-  }
-}
-
-export function createAgentWallet(options: AgentWalletOptions): AgentWallet {
-  return new AgentWallet(options);
-}
-
-export { BudgetExceededError };

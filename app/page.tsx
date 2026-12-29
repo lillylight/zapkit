@@ -1,5 +1,5 @@
-import { DemoClient } from "./demo-client";
+import { Console } from "./console";
 
 export default function HomePage() {
-  return <DemoClient />;
+  return <Console />;
 }

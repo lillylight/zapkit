@@ -1,0 +1,97 @@
+/**
+ * Real Lightning payments between two real wallets. Skipped unless both are set:
+ *   LIVE_NWC_BUYER, LIVE_NWC_SELLER   connection strings on a test network
+ * Refuses to run on mainnet.
+ */
+import { randomBytes } from "node:crypto";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import {
+  AgentWallet,
+  NwcBackend,
+  createL402Challenge,
+  decodeInvoice,
+  formatAuthorization,
+  l402Fetch,
+  preimageMatches,
+  readL402Challenge,
+  verifyL402Credential,
+} from "../src/index";
+
+const { LIVE_NWC_BUYER, LIVE_NWC_SELLER } = process.env;
+
+describe.skipIf(!LIVE_NWC_BUYER || !LIVE_NWC_SELLER)("real payments", { timeout: 90_000 }, () => {
+  let buyer: NwcBackend;
+  let seller: NwcBackend;
+  let server: Server;
+  let url: string;
+  const rootKey = randomBytes(32);
+  const used = new Set<string>();
+
+  beforeAll(async () => {
+    buyer = new NwcBackend(LIVE_NWC_BUYER!);
+    seller = new NwcBackend(LIVE_NWC_SELLER!);
+    for (const wallet of [buyer, seller]) {
+      const { network } = await wallet.getInfo();
+      if (!network || network === "mainnet") throw new Error(`Refusing to run on ${network ?? "an unknown network"}`);
+    }
+    server = createServer(async (request, response) => {
+      try {
+        const { paymentHash } = verifyL402Credential({
+          rootKey,
+          authorization: request.headers.authorization ?? "",
+          resource: "/answer",
+        });
+        if (used.has(paymentHash)) throw new Error("used");
+        used.add(paymentHash);
+        response.end("42");
+      } catch {
+        const challenge = await createL402Challenge({ rootKey, backend: seller, amountSats: 21, resource: "/answer" });
+        response.writeHead(402, { "WWW-Authenticate": challenge.wwwAuthenticate }).end();
+      }
+    }).listen(0, "127.0.0.1");
+    await new Promise((resolve) => server.once("listening", resolve));
+    url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/answer`;
+  }, 60_000);
+  afterAll(() => server?.close());
+
+  it("moves sats from the buyer to the seller", async () => {
+    const before = await seller.getBalance();
+    const invoice = await seller.createInvoice({ amountSats: 50, memo: "zapkit live test" });
+    expect((await seller.lookupInvoice(invoice.paymentHash)).status).toBe("open");
+    expect(decodeInvoice(invoice.bolt11).memo).toBe("zapkit live test");
+
+    const result = await buyer.payInvoice(invoice.bolt11);
+    expect(preimageMatches(result.preimage, invoice.paymentHash)).toBe(true);
+    expect((await seller.lookupInvoice(invoice.paymentHash)).status).toBe("paid");
+    expect(await buyer.lookupPayment(invoice.paymentHash)).toMatchObject({ state: "succeeded", preimage: result.preimage });
+    expect((await seller.getBalance()).balanceSats - before.balanceSats).toBe(50);
+    console.log(`paid ${result.amountSats} sats, fee ${result.feeSats}, hash ${result.paymentHash}`);
+  });
+
+  it("stops a payment over budget before it reaches the wallet", async () => {
+    const wallet = new AgentWallet({ agentId: "t", backend: buyer, budget: { maxPaymentSats: 10 } });
+    const invoice = await seller.createInvoice({ amountSats: 11 });
+    await expect(wallet.payInvoice(invoice.bolt11)).rejects.toThrow(/limit per payment/);
+    expect(await buyer.lookupPayment(invoice.paymentHash)).toEqual({ state: "not_found" });
+  });
+
+  it("buys from an L402 server, once per payment", async () => {
+    const wallet = new AgentWallet({ agentId: "t", backend: buyer, budget: { dailyLimitSats: 100 } });
+    await expect(l402Fetch({ wallet, url, maxSats: 20 })).rejects.toThrow(/asks for 21 sats/);
+
+    const challenge = readL402Challenge(await fetch(url), 100);
+    const guess = formatAuthorization(challenge.macaroon, "00".repeat(32));
+    expect((await fetch(url, { headers: { Authorization: guess } })).status).toBe(402);
+
+    const payment = await wallet.payInvoice(challenge.invoice.bolt11);
+    const headers = { Authorization: formatAuthorization(challenge.macaroon, payment.preimage) };
+    expect(await (await fetch(url, { headers })).text()).toBe("42");
+    expect((await fetch(url, { headers })).status).toBe(402);
+
+    const bought = await l402Fetch({ wallet, url, maxSats: 21 });
+    expect(await bought.response.text()).toBe("42");
+    expect(wallet.getBudget().spentTodaySats).toBeGreaterThanOrEqual(42);
+  });
+});

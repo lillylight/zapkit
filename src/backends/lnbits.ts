@@ -1,181 +1,144 @@
-import { decodeInvoiceLoose } from "../bolt11";
-import { InvoiceError, PaymentError } from "../errors";
-import type {
-  Balance,
-  CreateInvoiceParams,
-  DecodedInvoice,
-  Invoice,
-  PaymentResult,
-  WalletBackend,
-} from "../types";
+import { decodeInvoice } from "../bolt11";
+import { assertPreimage } from "../crypto";
+import { PaymentError, PaymentUnknownError, WalletError } from "../errors";
+import type { Balance, CreateInvoiceParams, Invoice, PaymentLookup, PaymentResult, WalletBackend } from "../types";
 
 export interface LnbitsConfig {
   url: string;
+  /** Creates invoices and reads their status. */
   invoiceKey: string;
+  /** Needed to pay. */
   adminKey: string;
 }
 
+interface LnbitsPayment {
+  paid: boolean;
+  status?: string;
+  preimage?: string | null;
+  /** LNbits reports `amount` and `fee` in millisatoshis, negative for outgoing payments. */
+  details?: { amount?: number; fee?: number; memo?: string; bolt11?: string; preimage?: string | null };
+}
+
+const SETTLE_POLLS = 20;
+
 export class LnbitsBackend implements WalletBackend {
   readonly kind = "lnbits" as const;
-  readonly simulated = false;
 
-  constructor(private readonly config: LnbitsConfig) {
-    if (!config.url || !config.invoiceKey || !config.adminKey) {
-      throw new Error("LNbits backend requires LNBITS_URL, LNBITS_INVOICE_KEY, and LNBITS_ADMIN_KEY");
-    }
-  }
+  constructor(private readonly config: LnbitsConfig) {}
 
   async getBalance(): Promise<Balance> {
-    const data = await this.request<{ balance: number }>("/api/v1/wallet", this.config.invoiceKey);
-    // LNbits reports balance in millisatoshis.
+    const data = await this.json<{ balance: number }>("/api/v1/wallet", this.config.invoiceKey);
     return { balanceSats: Math.floor(Number(data.balance) / 1000) };
   }
 
   async createInvoice(params: CreateInvoiceParams): Promise<Invoice> {
-    const data = await this.request<{
-      payment_hash: string;
-      payment_request: string;
-    }>("/api/v1/payments", this.config.invoiceKey, {
-      method: "POST",
-      body: JSON.stringify({
-        out: false,
-        amount: params.amountSats,
-        memo: params.memo ?? "",
-        expiry: params.expirySeconds ?? 3600,
-      }),
-    });
-    const now = Math.floor(Date.now() / 1000);
+    const data = await this.json<{ bolt11?: string; payment_request?: string }>(
+      "/api/v1/payments",
+      this.config.invoiceKey,
+      { out: false, amount: params.amountSats, memo: params.memo ?? "", expiry: params.expirySeconds ?? 3600 },
+    );
+    const decoded = decodeInvoice(data.bolt11 ?? data.payment_request ?? "");
     return {
-      bolt11: data.payment_request,
-      paymentHash: data.payment_hash,
+      bolt11: decoded.bolt11,
+      paymentHash: decoded.paymentHash,
       amountSats: params.amountSats,
       memo: params.memo,
       status: "open",
-      createdAt: now,
-      expiresAt: now + (params.expirySeconds ?? 3600),
+      createdAt: decoded.createdAt,
+      expiresAt: decoded.expiresAt,
     };
   }
 
   async payInvoice(bolt11: string): Promise<PaymentResult> {
-    const decoded = decodeInvoiceLoose(bolt11);
-    const data = await this.request<{
-      payment_hash: string;
-      checking_id?: string;
-    }>("/api/v1/payments", this.config.adminKey, {
-      method: "POST",
-      body: JSON.stringify({ out: true, bolt11 }),
-    });
-
-    const status = await this.lookupPayment(data.checking_id ?? data.payment_hash);
-    if (!status.preimage && status.status !== "paid") {
-      // LNbits pay is usually synchronous; poll briefly if the node is still routing.
-      for (let i = 0; i < 8; i++) {
-        await sleep(400);
-        const again = await this.lookupPayment(data.checking_id ?? data.payment_hash);
-        if (again.status === "paid") {
-          return {
-            paymentHash: data.payment_hash,
-            preimage: again.preimage ?? "",
-            amountSats: decoded.amountSats ?? again.amountSats,
-            feeSats: 0,
-            status: "succeeded",
-            bolt11,
-          };
-        }
-      }
+    const invoice = decodeInvoice(bolt11);
+    let response: Response;
+    try {
+      response = await this.send("/api/v1/payments", this.config.adminKey, { out: true, bolt11: invoice.bolt11 });
+    } catch (error) {
+      throw new PaymentUnknownError(`Lost contact with LNbits during the payment: ${(error as Error).message}`);
     }
-
-    return {
-      paymentHash: data.payment_hash,
-      preimage: status.preimage ?? "",
-      amountSats: decoded.amountSats ?? status.amountSats,
-      feeSats: 0,
-      status: status.status === "paid" ? "succeeded" : "pending",
-      bolt11,
-    };
+    if (!response.ok) {
+      const body = await response.text();
+      const { message, status } = errorDetail(body);
+      // 520 carries the payment's own status. Client errors are refused before anything is sent.
+      const definite = status === "failed" || (response.status >= 400 && response.status < 500);
+      throw definite ? new PaymentError(message) : new PaymentUnknownError(message);
+    }
+    for (let poll = 0; poll < SETTLE_POLLS; poll++) {
+      const lookup = await this.lookupPayment(invoice.paymentHash).catch(() => undefined);
+      if (lookup?.state === "failed") throw new PaymentError("LNbits reports that the payment failed");
+      if (lookup?.state === "succeeded") {
+        return {
+          bolt11: invoice.bolt11,
+          paymentHash: invoice.paymentHash,
+          preimage: assertPreimage(lookup.preimage, invoice.paymentHash),
+          amountSats: invoice.amountSats ?? 0,
+          feeSats: lookup.feeSats ?? 0,
+        };
+      }
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
+    throw new PaymentUnknownError("LNbits has not finished this payment yet");
   }
 
   async lookupInvoice(paymentHash: string): Promise<Invoice> {
-    const paid = await this.lookupPayment(paymentHash);
+    const data = await this.json<LnbitsPayment>(`/api/v1/payments/${paymentHash}`, this.config.invoiceKey);
+    const decoded = decodeInvoice(data.details?.bolt11 ?? "");
+    const expired = decoded.expiresAt <= Date.now() / 1000;
     return {
-      bolt11: paid.bolt11 ?? "",
+      bolt11: decoded.bolt11,
       paymentHash,
-      amountSats: paid.amountSats,
-      memo: paid.memo,
-      status: paid.status,
-      createdAt: paid.createdAt,
-      expiresAt: paid.createdAt,
-      preimage: paid.preimage,
+      amountSats: decoded.amountSats ?? 0,
+      memo: data.details?.memo,
+      status: data.paid ? "paid" : expired ? "expired" : data.status === "failed" ? "cancelled" : "open",
+      createdAt: decoded.createdAt,
+      expiresAt: decoded.expiresAt,
     };
   }
 
-  async decodeInvoice(bolt11: string): Promise<DecodedInvoice> {
-    return decodeInvoiceLoose(bolt11);
-  }
-
-  private async lookupPayment(checkingId: string): Promise<{
-    status: Invoice["status"];
-    amountSats: number;
-    memo?: string;
-    bolt11?: string;
-    preimage?: string;
-    createdAt: number;
-  }> {
-    const data = await this.request<{
-      paid: boolean;
-      preimage?: string;
-      details?: {
-        amount?: number;
-        memo?: string;
-        bolt11?: string;
-        status?: string;
-        time?: number;
-        preimage?: string;
-      };
-    }>(`/api/v1/payments/${encodeURIComponent(checkingId)}`, this.config.invoiceKey);
-
-    const details = data.details ?? {};
-    const amount = Math.abs(Number(details.amount ?? 0));
-    // Incoming amounts are sats; some LNbits versions use msats for outgoing.
-    const amountSats = amount > 1_000_000 ? Math.floor(amount / 1000) : amount;
+  async lookupPayment(paymentHash: string): Promise<PaymentLookup> {
+    const response = await this.send(`/api/v1/payments/${paymentHash}`, this.config.adminKey);
+    if (response.status === 404) return { state: "not_found" };
+    if (!response.ok) throw new WalletError(errorDetail(await response.text()).message);
+    const data = (await response.json()) as LnbitsPayment;
+    if (!data.paid) return { state: data.status === "failed" ? "failed" : "pending" };
     return {
-      status: data.paid ? "paid" : details.status === "failed" ? "cancelled" : "open",
-      amountSats,
-      memo: details.memo,
-      bolt11: details.bolt11,
-      preimage: data.preimage ?? details.preimage,
-      createdAt: details.time ?? Math.floor(Date.now() / 1000),
+      state: "succeeded",
+      preimage: data.preimage ?? data.details?.preimage ?? undefined,
+      feeSats: Math.ceil(Math.abs(Number(data.details?.fee ?? 0)) / 1000),
     };
   }
 
-  private async request<T>(path: string, apiKey: string, init?: RequestInit): Promise<T> {
-    const url = `${this.config.url.replace(/\/$/, "")}${path}`;
-    const response = await fetch(url, {
-      ...init,
-      headers: {
-        "Content-Type": "application/json",
-        "X-Api-Key": apiKey,
-        ...(init?.headers ?? {}),
-      },
-    });
-    if (!response.ok) {
-      const text = await response.text();
-      throw new PaymentError(`LNbits ${response.status}: ${text.slice(0, 240)}`);
-    }
+  private async json<T>(path: string, apiKey: string, body?: unknown): Promise<T> {
+    const response = await this.send(path, apiKey, body);
+    if (!response.ok) throw new WalletError(errorDetail(await response.text()).message);
     return (await response.json()) as T;
+  }
+
+  private send(path: string, apiKey: string, body?: unknown): Promise<Response> {
+    return fetch(`${this.config.url.replace(/\/$/, "")}${path}`, {
+      method: body === undefined ? "GET" : "POST",
+      headers: { "Content-Type": "application/json", "X-Api-Key": apiKey },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: AbortSignal.timeout(60_000),
+    });
   }
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+function errorDetail(body: string): { message: string; status?: string } {
+  try {
+    const data = JSON.parse(body) as { detail?: unknown; status?: string };
+    if (typeof data.detail === "string") return { message: `LNbits: ${data.detail}`, status: data.status };
+  } catch {
+    // Not JSON.
+  }
+  return { message: `LNbits: ${body.slice(0, 200)}` };
 }
 
 export function lnbitsFromEnv(env: NodeJS.ProcessEnv = process.env): LnbitsBackend {
-  const url = env.LNBITS_URL;
-  const invoiceKey = env.LNBITS_INVOICE_KEY;
-  const adminKey = env.LNBITS_ADMIN_KEY;
+  const { LNBITS_URL: url, LNBITS_INVOICE_KEY: invoiceKey, LNBITS_ADMIN_KEY: adminKey } = env;
   if (!url || !invoiceKey || !adminKey) {
-    throw new InvoiceError("Set LNBITS_URL, LNBITS_INVOICE_KEY, and LNBITS_ADMIN_KEY");
+    throw new WalletError("Set LNBITS_URL, LNBITS_INVOICE_KEY and LNBITS_ADMIN_KEY");
   }
   return new LnbitsBackend({ url, invoiceKey, adminKey });
 }

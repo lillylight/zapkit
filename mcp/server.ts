@@ -1,182 +1,175 @@
 #!/usr/bin/env node
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
 import {
   AgentWallet,
+  FileBudgetStore,
+  L402DeliveryError,
   createBackendFromEnv,
-  fetchLnurlInvoice,
-  fetchLnurlPay,
-  payL402Challenge,
+  decodeInvoice,
+  l402Fetch,
+  requestLnurlInvoice,
 } from "../src/index";
 
-const agentId = process.env.ZAPKIT_AGENT_ID ?? "mcp-agent";
-const backend = createBackendFromEnv();
-const wallet = new AgentWallet({
-  agentId,
-  backend,
-  budget: {
-    maxPaymentSats: 1_000,
-    dailyLimitSats: 10_000,
-    totalLimitSats: 50_000,
-  },
-});
+const MAX_RESPONSE_CHARACTERS = 50_000;
 
-function text(data: unknown) {
-  return {
-    content: [{ type: "text" as const, text: JSON.stringify(data, null, 2) }],
-  };
+function limitFromEnv(name: string, fallback?: number): number | undefined {
+  const value = process.env[name]?.trim();
+  if (!value) return fallback;
+  if (!/^\d+$/.test(value)) throw new Error(`${name} must be a whole number of sats`);
+  return Number(value);
 }
 
-function fail(error: unknown) {
-  const message = error instanceof Error ? error.message : String(error);
-  return {
-    content: [{ type: "text" as const, text: message }],
-    isError: true,
-  };
+function openWallet(): AgentWallet {
+  const agentId = process.env.ZAPKIT_AGENT_ID?.trim() || "mcp-agent";
+  if (!/^[\w.-]{1,64}$/.test(agentId)) throw new Error("ZAPKIT_AGENT_ID may only use letters, numbers, dots, - and _");
+  const budgetFile = process.env.ZAPKIT_BUDGET_FILE || join(homedir(), ".zapkit", `budget-${agentId}.json`);
+  return new AgentWallet({
+    agentId,
+    backend: createBackendFromEnv(),
+    budget: {
+      maxPaymentSats: limitFromEnv("ZAPKIT_MAX_PAYMENT_SATS", 1_000),
+      dailyLimitSats: limitFromEnv("ZAPKIT_DAILY_LIMIT_SATS", 10_000),
+      totalLimitSats: limitFromEnv("ZAPKIT_TOTAL_LIMIT_SATS"),
+    },
+    budgetStore: new FileBudgetStore(budgetFile),
+  });
 }
 
-const server = new McpServer({
-  name: "zapkit",
-  version: "0.1.0",
-});
+let wallet: AgentWallet;
+try {
+  wallet = openWallet();
+} catch (error) {
+  console.error(`ZapKit could not start: ${(error as Error).message}`);
+  process.exit(1);
+}
+
+type ToolResult = { content: Array<{ type: "text"; text: string }>; isError?: boolean };
+
+async function reply(work: () => Promise<unknown> | unknown): Promise<ToolResult> {
+  try {
+    return { content: [{ type: "text", text: JSON.stringify(await work(), null, 2) }] };
+  } catch (error) {
+    const { code, message } = error as { code?: string; message: string };
+    // With the credential the agent can collect what it paid for without paying twice.
+    const authorization = error instanceof L402DeliveryError ? { authorization: error.authorization } : {};
+    return { content: [{ type: "text", text: JSON.stringify({ error: message, code, ...authorization }) }], isError: true };
+  }
+}
+
+const server = new McpServer({ name: "zapkit", version: "0.2.0" });
+const paymentHash = z.string().regex(/^[0-9a-f]{64}$/i);
+const amountSats = z.number().int().positive();
 
 server.registerTool(
   "get_balance",
-  {
-    description: "Return the agent wallet balance in satoshis.",
-    inputSchema: {},
-  },
-  async () => {
-    try {
-      const balance = await wallet.getBalance();
-      return text({ agentId, backend: backend.kind, simulated: backend.simulated, ...balance });
-    } catch (error) {
-      return fail(error);
-    }
-  },
-);
-
-server.registerTool(
-  "create_invoice",
-  {
-    description: "Create a Lightning invoice so this agent can get paid.",
-    inputSchema: {
-      amountSats: z.number().int().positive(),
-      memo: z.string().optional(),
-      expirySeconds: z.number().int().positive().optional(),
-    },
-  },
-  async ({ amountSats, memo, expirySeconds }) => {
-    try {
-      return text(await wallet.createInvoice({ amountSats, memo, expirySeconds }));
-    } catch (error) {
-      return fail(error);
-    }
-  },
-);
-
-server.registerTool(
-  "pay_invoice",
-  {
-    description: "Pay a Lightning invoice, subject to this agent's spending budget.",
-    inputSchema: {
-      bolt11: z.string().min(1),
-      amountSats: z.number().int().positive().optional(),
-    },
-  },
-  async ({ bolt11, amountSats }) => {
-    try {
-      return text(await wallet.payInvoice(bolt11, { amountSats }));
-    } catch (error) {
-      return fail(error);
-    }
-  },
-);
-
-server.registerTool(
-  "lookup_invoice",
-  {
-    description: "Check whether an invoice has been paid.",
-    inputSchema: {
-      paymentHash: z.string().min(1),
-    },
-  },
-  async ({ paymentHash }) => {
-    try {
-      return text(await wallet.lookupInvoice(paymentHash));
-    } catch (error) {
-      return fail(error);
-    }
-  },
-);
-
-server.registerTool(
-  "set_budget",
-  {
-    description: "Set spending limits for this agent, in satoshis.",
-    inputSchema: {
-      maxPaymentSats: z.number().int().positive().optional(),
-      dailyLimitSats: z.number().int().positive().optional(),
-      totalLimitSats: z.number().int().positive().optional(),
-    },
-  },
-  async (budget) => {
-    wallet.setBudget(budget);
-    return text(wallet.getBudget());
-  },
+  { description: "Read the wallet balance in satoshis.", inputSchema: {}, annotations: { readOnlyHint: true } },
+  () => reply(() => wallet.getBalance()),
 );
 
 server.registerTool(
   "get_budget",
   {
-    description: "Read the current spending limits and remaining budget.",
+    description: "Read the spending limits and what is left. Only the operator can change them.",
     inputSchema: {},
+    annotations: { readOnlyHint: true },
   },
-  async () => text(wallet.getBudget()),
+  () => reply(() => wallet.getBudget()),
 );
 
 server.registerTool(
-  "pay_lnurl",
+  "decode_invoice",
   {
-    description: "Resolve an LNURL-pay request and pay the returned invoice.",
-    inputSchema: {
-      lnurl: z.string().min(1),
-      amountSats: z.number().int().positive(),
-    },
+    description: "Read the amount, description and expiry of a Lightning invoice without paying it.",
+    inputSchema: { bolt11: z.string().min(1) },
+    annotations: { readOnlyHint: true },
   },
-  async ({ lnurl, amountSats }) => {
-    try {
-      const params = await fetchLnurlPay(lnurl);
-      const msats = amountSats * 1000;
-      if (msats < params.minSendable || msats > params.maxSendable) {
-        throw new Error(`Amount must be between ${params.minSendable} and ${params.maxSendable} msats`);
-      }
-      const bolt11 = await fetchLnurlInvoice(params.callback, msats);
-      const paid = await wallet.payInvoice(bolt11, { amountSats });
-      return text({ description: params.description, bolt11, paid });
-    } catch (error) {
-      return fail(error);
-    }
-  },
+  ({ bolt11 }) => reply(() => decodeInvoice(bolt11)),
 );
 
 server.registerTool(
-  "pay_l402",
+  "create_invoice",
   {
-    description: "Pay an L402 WWW-Authenticate challenge and return the Authorization credential.",
-    inputSchema: {
-      wwwAuthenticate: z.string().min(1),
-    },
+    description: "Create a Lightning invoice to get paid.",
+    inputSchema: { amountSats, memo: z.string().max(500).optional(), expirySeconds: amountSats.max(604_800).optional() },
   },
-  async ({ wwwAuthenticate }) => {
-    try {
-      return text(await payL402Challenge({ wallet, wwwAuthenticate }));
-    } catch (error) {
-      return fail(error);
-    }
-  },
+  (params) => reply(() => wallet.createInvoice(params)),
 );
 
-const transport = new StdioServerTransport();
-await server.connect(transport);
+server.registerTool(
+  "check_invoice",
+  {
+    description: "Check whether an invoice you created has been paid.",
+    inputSchema: { paymentHash },
+    annotations: { readOnlyHint: true },
+  },
+  (params) => reply(() => wallet.lookupInvoice(params.paymentHash)),
+);
+
+server.registerTool(
+  "pay_invoice",
+  {
+    description: "Pay a Lightning invoice within the spending limits. The amount comes from the invoice.",
+    inputSchema: { bolt11: z.string().min(1) },
+  },
+  ({ bolt11 }) => reply(() => wallet.payInvoice(bolt11)),
+);
+
+server.registerTool(
+  "check_payment",
+  {
+    description: "Check a payment you sent. Use this before retrying when pay_invoice returned PAYMENT_UNKNOWN.",
+    inputSchema: { paymentHash },
+    annotations: { readOnlyHint: true },
+  },
+  (params) => reply(() => wallet.lookupPayment(params.paymentHash)),
+);
+
+server.registerTool(
+  "pay_address",
+  {
+    description: "Send sats to a lightning address (name@example.com) or LNURL within the spending limits.",
+    inputSchema: { destination: z.string().min(1), amountSats },
+  },
+  (params) =>
+    reply(async () => {
+      const { bolt11, description } = await requestLnurlInvoice(params.destination, params.amountSats);
+      return { description, ...(await wallet.payInvoice(bolt11)) };
+    }),
+);
+
+server.registerTool(
+  "fetch_paid_url",
+  {
+    description:
+      "Fetch an https URL and, if it asks for an L402 payment of at most maxSats, pay and return the content. " +
+      "To collect something already paid for, pass the authorization value from the earlier error.",
+    inputSchema: {
+      url: z.string().url(),
+      maxSats: amountSats,
+      method: z.enum(["GET", "POST"]).optional(),
+      body: z.string().optional(),
+      authorization: z.string().optional(),
+    },
+  },
+  ({ url, maxSats, method, body, authorization }) =>
+    reply(async () => {
+      const headers: Record<string, string> = {};
+      if (body !== undefined) headers["Content-Type"] = "application/json";
+      if (authorization) headers.Authorization = authorization;
+      const { response, payment } = await l402Fetch({ wallet, url, maxSats, init: { method, body, headers } });
+      const text = await response.text();
+      return {
+        status: response.status,
+        paidSats: payment ? payment.amountSats + payment.feeSats : 0,
+        paymentHash: payment?.paymentHash,
+        body: text.slice(0, MAX_RESPONSE_CHARACTERS),
+        truncated: text.length > MAX_RESPONSE_CHARACTERS || undefined,
+      };
+    }),
+);
+
+await server.connect(new StdioServerTransport());

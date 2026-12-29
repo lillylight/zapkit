@@ -1,155 +1,84 @@
+import { convertBits, decodeBech32, encodeBech32 } from "./bech32";
+import { decodePayableInvoice } from "./bolt11";
 import { InvoiceError } from "./errors";
 
-const BECH32_ALPHABET = "qpzry9x8gf2tvdw0s3jn54khce6mua7l";
+type Fetch = typeof fetch;
 
-function bech32Polymod(values: number[]): number {
-  const generators = [0x3b6a57b2, 0x26508e6d, 0x1ea119fa, 0x3d4233dd, 0x2a1462b3];
-  let chk = 1;
-  for (const value of values) {
-    const top = chk >> 25;
-    chk = ((chk & 0x1ffffff) << 5) ^ value;
-    for (let i = 0; i < 5; i++) {
-      if ((top >> i) & 1) chk ^= generators[i];
-    }
-  }
-  return chk;
-}
-
-function hrpExpand(hrp: string): number[] {
-  const high = [...hrp].map((c) => c.charCodeAt(0) >> 5);
-  const low = [...hrp].map((c) => c.charCodeAt(0) & 31);
-  return [...high, 0, ...low];
-}
-
-function convertBits(data: number[], from: number, to: number, pad: boolean): number[] {
-  let acc = 0;
-  let bits = 0;
-  const out: number[] = [];
-  const maxv = (1 << to) - 1;
-  for (const value of data) {
-    acc = (acc << from) | value;
-    bits += from;
-    while (bits >= to) {
-      bits -= to;
-      out.push((acc >> bits) & maxv);
-    }
-  }
-  if (pad) {
-    if (bits > 0) out.push((acc << (to - bits)) & maxv);
-  } else if (bits >= from || ((acc << (to - bits)) & maxv) !== 0) {
-    throw new InvoiceError("Invalid bech32 padding");
-  }
-  return out;
-}
-
-export function decodeBech32(input: string): { hrp: string; bytes: Buffer } {
-  const str = input.trim();
-  if (str.toLowerCase() !== str && str.toUpperCase() !== str) {
-    throw new InvoiceError("Bech32 string has mixed case");
-  }
-  const lower = str.toLowerCase();
-  const pos = lower.lastIndexOf("1");
-  if (pos < 1 || pos + 7 > lower.length) {
-    throw new InvoiceError("Invalid bech32 string");
-  }
-  const hrp = lower.slice(0, pos);
-  const data = [...lower.slice(pos + 1)].map((c) => {
-    const idx = BECH32_ALPHABET.indexOf(c);
-    if (idx === -1) throw new InvoiceError("Invalid bech32 character");
-    return idx;
-  });
-  if (bech32Polymod([...hrpExpand(hrp), ...data]) !== 1) {
-    throw new InvoiceError("Invalid bech32 checksum");
-  }
-  const bytes = Buffer.from(convertBits(data.slice(0, -6), 5, 8, false));
-  return { hrp, bytes };
-}
-
-export function encodeBech32(hrp: string, bytes: Buffer): string {
-  const data = convertBits([...bytes], 8, 5, true);
-  const values = [...hrpExpand(hrp), ...data, 0, 0, 0, 0, 0, 0];
-  const polymod = bech32Polymod(values) ^ 1;
-  const checksum = [0, 1, 2, 3, 4, 5].map((i) => (polymod >> (5 * (5 - i))) & 31);
-  return hrp + "1" + [...data, ...checksum].map((d) => BECH32_ALPHABET[d]).join("");
+export interface LnurlPayParams {
+  callback: string;
+  minSendableMsats: number;
+  maxSendableMsats: number;
+  description: string;
 }
 
 export function decodeLnurl(lnurl: string): string {
-  const raw = lnurl.trim().replace(/^lightning:/i, "");
-  const { hrp, bytes } = decodeBech32(raw);
-  if (hrp !== "lnurl") {
-    throw new InvoiceError("Not an LNURL");
-  }
-  return bytes.toString("utf8");
+  const { hrp, words } = decodeBech32(lnurl.trim().replace(/^lightning:/i, ""));
+  if (hrp !== "lnurl") throw new InvoiceError("Not an LNURL");
+  return Buffer.from(convertBits(words, 5, 8, false)).toString("utf8");
 }
 
 export function encodeLnurl(url: string): string {
   return encodeBech32("lnurl", Buffer.from(url, "utf8")).toUpperCase();
 }
 
-export interface LnurlPayParams {
-  callback: string;
-  minSendable: number;
-  maxSendable: number;
-  metadata: string;
-  tag: string;
-  description: string;
+const LIGHTNING_ADDRESS = /^([a-z0-9._+-]+)@([a-z0-9.-]+\.[a-z]{2,})$/i;
+
+/** Turns a lightning address (name@example.com), an LNURL or a plain URL into the LNURL-pay URL. */
+export function lnurlPayUrl(destination: string): string {
+  const trimmed = destination.trim();
+  const address = LIGHTNING_ADDRESS.exec(trimmed);
+  if (address) return `https://${address[2]}/.well-known/lnurlp/${address[1].toLowerCase()}`;
+  return /^https?:/i.test(trimmed) ? trimmed : decodeLnurl(trimmed);
 }
 
-function assertSafeHttpUrl(url: string): URL {
-  let parsed: URL;
-  try {
-    parsed = new URL(url);
-  } catch {
-    throw new InvoiceError("LNURL did not decode to a valid URL");
-  }
-  const local = parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1";
-  if (parsed.protocol === "https:") return parsed;
-  if (parsed.protocol === "http:" && local) return parsed;
-  throw new InvoiceError("LNURL endpoints must use https, or http on localhost");
-}
-
-export async function fetchLnurlPay(lnurlOrUrl: string): Promise<LnurlPayParams> {
-  const url = lnurlOrUrl.startsWith("http") ? lnurlOrUrl : decodeLnurl(lnurlOrUrl);
-  const parsed = assertSafeHttpUrl(url);
-  const response = await fetch(parsed);
-  if (!response.ok) {
-    throw new InvoiceError(`LNURL request failed with ${response.status}`);
-  }
+async function getJson(url: string, request: Fetch): Promise<Record<string, unknown>> {
+  const parsed = URL.canParse(url) ? new URL(url) : undefined;
+  if (parsed?.protocol !== "https:") throw new InvoiceError("LNURL endpoints must use https");
+  const response = await request(parsed.href, { signal: AbortSignal.timeout(15_000) });
+  if (!response.ok) throw new InvoiceError(`The LNURL server answered ${response.status}`);
   const data = (await response.json()) as Record<string, unknown>;
-  if (data.status === "ERROR") {
-    throw new InvoiceError(String(data.reason ?? "LNURL error"));
+  if (data.status === "ERROR") throw new InvoiceError(`LNURL error: ${String(data.reason ?? "unknown")}`);
+  return data;
+}
+
+export async function fetchLnurlPay(destination: string, request: Fetch = fetch): Promise<LnurlPayParams> {
+  const data = await getJson(lnurlPayUrl(destination), request);
+  const minSendableMsats = Number(data.minSendable);
+  const maxSendableMsats = Number(data.maxSendable);
+  if (data.tag !== "payRequest" || typeof data.callback !== "string" || !(minSendableMsats <= maxSendableMsats)) {
+    throw new InvoiceError("The LNURL server did not return a pay request");
   }
-  if (data.tag !== "payRequest") {
-    throw new InvoiceError("LNURL is not a pay request");
-  }
-  const metadata = String(data.metadata ?? "[]");
   let description = "";
   try {
-    const entries = JSON.parse(metadata) as Array<[string, string]>;
-    description = entries.find((entry) => entry[0] === "text/plain")?.[1] ?? "";
+    const entries = JSON.parse(String(data.metadata)) as Array<[string, string]>;
+    description = entries.find(([type]) => type === "text/plain")?.[1] ?? "";
   } catch {
-    description = "";
+    // The description is only informative.
   }
-  return {
-    callback: String(data.callback),
-    minSendable: Number(data.minSendable),
-    maxSendable: Number(data.maxSendable),
-    metadata,
-    tag: "payRequest",
-    description,
-  };
+  return { callback: data.callback, minSendableMsats, maxSendableMsats, description };
 }
 
-export async function fetchLnurlInvoice(callback: string, amountMsats: number): Promise<string> {
-  const parsed = assertSafeHttpUrl(callback);
-  parsed.searchParams.set("amount", String(amountMsats));
-  const response = await fetch(parsed);
-  if (!response.ok) {
-    throw new InvoiceError(`LNURL callback failed with ${response.status}`);
+/** Resolves a lightning address or LNURL to an invoice for exactly the requested amount. */
+export async function requestLnurlInvoice(
+  destination: string,
+  amountSats: number,
+  request: Fetch = fetch,
+): Promise<{ bolt11: string; description: string }> {
+  const params = await fetchLnurlPay(destination, request);
+  const msats = amountSats * 1000;
+  if (msats < params.minSendableMsats || msats > params.maxSendableMsats) {
+    const min = Math.ceil(params.minSendableMsats / 1000);
+    const max = Math.floor(params.maxSendableMsats / 1000);
+    throw new InvoiceError(`The recipient accepts between ${min} and ${max} sats`);
   }
-  const data = (await response.json()) as { pr?: string; status?: string; reason?: string };
-  if (data.status === "ERROR" || !data.pr) {
-    throw new InvoiceError(data.reason ?? "LNURL callback did not return an invoice");
+  if (!URL.canParse(params.callback)) throw new InvoiceError("The LNURL callback is not a valid URL");
+  const callback = new URL(params.callback);
+  callback.searchParams.set("amount", String(msats));
+  const data = await getJson(callback.href, request);
+  if (typeof data.pr !== "string") throw new InvoiceError("The LNURL server did not return an invoice");
+  const invoice = decodePayableInvoice(data.pr);
+  if (invoice.amountMsats !== msats) {
+    throw new InvoiceError(`Asked for a ${amountSats} sat invoice but the server returned one for ${invoice.amountSats} sats`);
   }
-  return data.pr;
+  return { bolt11: invoice.bolt11, description: params.description };
 }
