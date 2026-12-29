@@ -119,7 +119,7 @@ NWC_URL="nostr+walletconnect://..." L402_ROOT_KEY=$(openssl rand -hex 32) npm ru
 | Web app | Real payments on Mutinynet, through its API and in a browser, on Postgres and PGlite |
 | MCP server | Real payments on Mutinynet, buying from the example seller |
 | LND and LNbits wallets | Real servers on regtest |
-| Lightning addresses | A real payment on Mutinynet through a local LNURL server. No payment to an outside provider has succeeded yet |
+| Lightning addresses | Real payments on Mutinynet, to a local LNURL server and to the public faucet's address |
 | NWC wallets that only support NIP-04 encryption | Not tested |
 | Buying from an outside L402 seller in the app | Not tested |
 | Mainnet | Not tested |
