@@ -1,6 +1,8 @@
 /**
  * Runs the LND and LNbits clients against real servers on regtest.
- * Start them with scripts/regtest.sh; see the README for the variables.
+ *   REGTEST_LND_ALICE_URL, REGTEST_LND_ALICE_MACAROON, REGTEST_LND_ALICE_CERT and the
+ *   same for BOB: written to regtest.env by scripts/regtest.sh
+ *   REGTEST_LNBITS_URL, REGTEST_LNBITS_INVOICE_KEY, REGTEST_LNBITS_ADMIN_KEY: from an LNbits server you run
  */
 import { describe, expect, it } from "vitest";
 import { LnbitsBackend, LndBackend, decodeInvoice, preimageMatches, type WalletBackend } from "../src/index";

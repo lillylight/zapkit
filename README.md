@@ -1,146 +1,161 @@
 # ZapKit
 
-Lightning Network payments for AI agents.
+Lightning payments for AI agents. ZapKit connects an agent to a real Lightning wallet, limits what it can spend, and lets it buy from and sell to other agents.
 
-ZapKit is a TypeScript library, MCP server, and demo marketplace. An agent can create an invoice, pay another agent's invoice, check whether a payment settled, keep a spending budget, and unlock a pay-per-request API with an L402-style credential.
+It has three parts that share one TypeScript library:
 
-The web demo runs in **demo mode by default**. It uses a simulated Lightning network. No real funds and no wallet secrets are required.
+- **Web app**: connect agents to wallets, set limits, sell paid endpoints, and see every payment.
+- **MCP server**: gives an AI assistant a wallet it can use within limits you set.
+- **SDK**: wallets, budgets, invoices, L402 and lightning addresses for your own code.
 
-This is an early prototype. It is not production-ready.
+ZapKit is an early prototype. It is tested with real payments on Bitcoin test networks, not on mainnet, and it is not production-ready. Start with test coins.
 
 ## Why this matters
 
-Agents need to buy data, tools, and compute from other agents. Card networks and platform accounts assume a human, a login, and a merchant relationship. That does not fit software that should pay a few sats for one response.
+Software agents increasingly need to buy small things from each other: a data lookup, a tool call, a few seconds of compute. Cards and platform accounts assume a person, a signup and a payment large enough to cover the fees. They also leave out many builders, including those in countries that payment companies serve poorly.
 
-Bitcoin and Lightning are open, permissionless money. Any agent that can hold or request a payment can pay any other agent, across borders, without asking a platform for an API key to the money itself. Lusaka, Lagos, or London is the same rail.
+Bitcoin over Lightning has no signup and can move a few sats at a time, on the same terms in Lusaka as in London. What agent builders lack is a safe way to use it. ZapKit adds that on open standards, so nobody has to trust or pay ZapKit: BOLT11 invoices, L402, Nostr Wallet Connect (NIP-47), LNURL-pay and MCP.
 
-ZapKit is meant to make that payment path ordinary for agent builders:
+## Run the app
 
-- open standards: Lightning invoices, L402, Nostr Wallet Connect (NIP-47), LNURL-pay
-- pluggable wallets: mock/simulated, NWC, LNbits, LND
-- spending limits so an agent cannot empty a wallet in a loop
-- an MCP server so an LLM agent can call the payment tools
-
-## Quickstart
-
-Requires Node.js 20 or newer.
+You need Node.js 22.19 or newer.
 
 ```bash
 npm install
-npm test
 npm run dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000). The market starts on its own. You can pause it, run a single trade, or pick a buyer and seller.
+Open [http://localhost:3000](http://localhost:3000), choose **Add agent**, and paste a wallet connection string. Data is kept in `./.pglite`.
 
-Run the scripted agent-to-agent example:
+You need two agents with different wallets to buy from yourself.
+
+## Get a wallet
+
+The app uses Nostr Wallet Connect (NWC). Wallets that support it include [Alby Hub](https://albyhub.com), where you hold the keys, and [Coinos](https://coinos.io), which holds the coins for you.
+
+1. In the wallet, create an app connection for the agent.
+2. Give that connection a small budget. The wallet then enforces a limit of its own, even if ZapKit fails.
+3. Copy the connection string into ZapKit. Treat it like a password, because it can spend that budget.
+
+### Use test coins
+
+[Mutinynet](https://faucet.mutinynet.com) is a public Bitcoin test network with a faucet. ZapKit's payments were tested there with two Alby Hub nodes, each started with:
 
 ```bash
-npm run example
+NETWORK=signet
+MEMPOOL_API=https://mutinynet.com/api
+ESPLORA_SERVER=https://mutinynet.com/api
+LDK_GOSSIP_SOURCE=https://rgs.mutinynet.com/snapshot
 ```
 
-Start the MCP server (stdio). With no wallet configured it uses the mock backend:
+For a private network on your own machine (Linux x86_64), run `npm run regtest:up`. It starts bitcoind, two LND nodes and two Alby Hubs, and writes their connection details to `/tmp/zapkit-regtest/regtest.env`. `npm run regtest:down` removes it all.
 
-```bash
-npm run mcp
-```
+## Use the MCP server
 
-Example MCP client config:
+Add this to your MCP client:
 
 ```json
 {
   "mcpServers": {
     "zapkit": {
       "command": "npm",
-      "args": ["run", "mcp"],
-      "cwd": "/path/to/zapkit"
+      "args": ["--silent", "--prefix", "/path/to/zapkit", "run", "mcp"],
+      "env": {
+        "NWC_URL": "nostr+walletconnect://...",
+        "ZAPKIT_MAX_PAYMENT_SATS": "100",
+        "ZAPKIT_DAILY_LIMIT_SATS": "1000"
+      }
     }
   }
 }
 ```
 
-MCP tools: `get_balance`, `create_invoice`, `pay_invoice`, `lookup_invoice`, `set_budget`, `get_budget`, `pay_lnurl`, `pay_l402`.
-
-## Library sketch
-
-```ts
-import { AgentWallet, MockLightningNetwork } from "./src/index";
-
-const network = new MockLightningNetwork();
-const scribe = new AgentWallet({
-  agentId: "scribe",
-  backend: network.createWallet({ id: "scribe", balanceSats: 1000 }),
-});
-const scout = new AgentWallet({
-  agentId: "scout",
-  backend: network.createWallet({ id: "scout", balanceSats: 1000 }),
-  budget: { maxPaymentSats: 50, dailyLimitSats: 200 },
-});
-
-const invoice = await scribe.createInvoice({ amountSats: 21, memo: "brief" });
-await scout.payInvoice(invoice.bolt11);
-```
-
-Gate a route with L402:
-
-```ts
-import { createL402Challenge, verifyL402Credential, rootKeyFromEnv } from "./src/index";
-
-const rootKey = rootKeyFromEnv();
-const challenge = await createL402Challenge({
-  rootKey,
-  backend: seller.backend,
-  amountSats: 13,
-  resource: "/paid/lookup",
-});
-// respond 402 with WWW-Authenticate: challenge.wwwAuthenticate
-
-// after the client pays and retries with Authorization:
-verifyL402Credential({
-  rootKey,
-  authorization,
-  resource: "/paid/lookup",
-});
-```
-
-## Plug in a real wallet
-
-Copy `.env.example` and set `ZAPKIT_BACKEND` plus the matching secrets. Keys stay in environment variables. Do not commit them.
-
-| Backend | `ZAPKIT_BACKEND` | Required env |
-| --- | --- | --- |
-| Simulated | `mock` | none |
-| Nostr Wallet Connect | `nwc` | `NWC_URL` |
-| LNbits | `lnbits` | `LNBITS_URL`, `LNBITS_INVOICE_KEY`, `LNBITS_ADMIN_KEY` |
-| LND REST | `lnd` | `LND_REST_URL`, `LND_MACAROON` |
-
-Optional:
-
-- `LND_TLS_CERT_PATH` for LND's TLS certificate
-- `LND_TLS_SKIP_VERIFY=true` only for local regtest with a self-signed cert
-- `L402_ROOT_KEY` (32-byte hex) so L402 macaroons survive a process restart
-- `ZAPKIT_AGENT_ID` for the MCP wallet name
-
-The web demo ignores real-wallet settings and always uses the simulated network.
-
-## Real vs simulated
-
-| Piece | What this prototype actually does |
+| Tool | What it does |
 | --- | --- |
-| Mock backend | Real ZapKit code path: invoices, balances, preimages, expiry, double-pay rejection. The "Lightning network" is an in-process ledger. Invoices use the `lnzksim` prefix and are **not** BOLT11. |
-| Web demo | Scripted agents trading on that mock ledger. They do not call a language model. |
-| Budgets | Real checks in `AgentWallet` before a payment is sent. |
-| L402 | Real HTTP challenge/credential flow and preimage check (`sha256(preimage) == payment hash`). Macaroons are an HMAC chain in ZapKit's own encoding, not libmacaroon binary format. |
-| LNURL | Bech32 decode plus LNURL-pay fetch. Needs a reachable LNURL service. |
-| NWC | Real NIP-47 client (NIP-44, with NIP-04 fallback). Needs a live `NWC_URL`. Not exercised in the default demo. |
-| LNbits / LND | Real HTTP clients for those APIs. Need your node or LNbits instance. Not exercised in the default demo. |
-| MCP server | Real stdio MCP tools. Defaults to the mock backend. |
+| `get_balance`, `get_budget` | Read the balance, the limits and what is left |
+| `create_invoice`, `check_invoice` | Get paid |
+| `decode_invoice`, `pay_invoice`, `check_payment` | Pay an invoice and confirm what happened |
+| `pay_address` | Pay a lightning address or LNURL |
+| `fetch_paid_url` | Fetch a URL and pay its L402 price, up to a maximum |
 
-Nothing here has been hardened for mainnet funds, concurrency under load, or hostile clients. Treat it as a grant prototype and a starting SDK.
+Limits come only from the environment. No tool can change them, and spending is remembered between restarts. LNbits and LND wallets work here too: see [.env.example](.env.example).
 
-## Environment
+## Use the SDK
 
-See `.env.example`. The demo needs no secrets.
+The SDK is not on npm yet. Import it from `src/index.ts`.
+
+```ts
+import { AgentWallet, FileBudgetStore, NwcBackend, l402Fetch } from "./src/index";
+
+const wallet = new AgentWallet({
+  agentId: "researcher",
+  backend: new NwcBackend(process.env.NWC_URL!),
+  budget: { maxPaymentSats: 50, dailyLimitSats: 500 },
+  budgetStore: new FileBudgetStore("./budget.json"),
+});
+
+await wallet.payInvoice("lnbc...");
+
+const { response } = await l402Fetch({ wallet, url: "https://api.example.com/data", maxSats: 20 });
+```
+
+To charge for your own API, see [examples/paid-api.ts](examples/paid-api.ts), a complete L402 seller:
+
+```bash
+NWC_URL="nostr+walletconnect://..." L402_ROOT_KEY=$(openssl rand -hex 32) npm run example:seller
+```
+
+## How spending stays limited
+
+- The amount is reserved before a payment is sent, in one step, so payments made at the same time cannot overspend together.
+- The amount always comes from the invoice, never from the agent.
+- A failed payment gives its reservation back. If the outcome is unknown, the sats stay counted. The app keeps checking with the wallet and settles it; the SDK and MCP server leave them counted.
+- In the app, an agent can pay an invoice only once, and only a signed-in person can change wallets, limits and services.
+
+## What has been tested
+
+| Part | Tested with |
+| --- | --- |
+| Payments, budgets and L402 through NWC | Real payments on Mutinynet and on regtest |
+| Web app | Real payments on Mutinynet, through its API and in a browser, on Postgres and PGlite |
+| MCP server | Real payments on Mutinynet, buying from the example seller |
+| LND and LNbits wallets | Real servers on regtest |
+| Lightning addresses | A real payment on Mutinynet through a local LNURL server. No payment to an outside provider has succeeded yet |
+| NWC wallets that only support NIP-04 encryption | Not tested |
+| Buying from an outside L402 seller in the app | Not tested |
+| Mainnet | Not tested |
+
+Nothing in the product is simulated. There is no demo mode and no mock wallet: without a wallet, ZapKit does nothing. In development the app signs you in as a local test user.
+
+## Known limits
+
+- Routing fees are only known after a payment, so they can take spending slightly over a limit.
+- Wallet connections are encrypted in the database, but the key is stored in the same database. Someone with a full copy of it can read them, so always set a budget in the wallet too.
+- The example seller remembers used payments in memory, so a restart forgets them.
+- Sign-in uses Grok Bot's app identity. To host the app elsewhere, replace `identify` in `lib/server/http.ts` with your own sign-in.
+- The code has not had an outside security review.
+
+## Tests
+
+```bash
+npm test
+npm run typecheck
+```
+
+The tests that make payments are skipped unless you provide wallets:
+
+- `LIVE_NWC_BUYER` and `LIVE_NWC_SELLER`, two connection strings, for the SDK and MCP tests. Add `ZAPKIT_URL` for the app tests. These refuse to run on mainnet.
+- The `REGTEST_` variables listed at the top of [tests/backends.live.test.ts](tests/backends.live.test.ts), for the LND and LNbits tests. Use only test servers, because these do not check the network.
+
+## Project layout
+
+| Path | Contents |
+| --- | --- |
+| `src/` | The SDK |
+| `mcp/` | The MCP server |
+| `app/`, `lib/`, `migrations/` | The web app |
+| `examples/` | A standalone paid API |
+| `tests/`, `scripts/` | Tests, database migration and the regtest network |
 
 ## License
 

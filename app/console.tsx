@@ -17,6 +17,7 @@ export type OpenDialog =
   | { type: "payment"; id: string };
 
 const REFRESH_MS = 5_000;
+const SETTLE_MS = 15_000;
 
 export function Console() {
   const [state, setState] = useState<StateView>();
@@ -35,6 +36,16 @@ export function Console() {
   useEffect(() => {
     void reload();
     const timer = setInterval(() => document.visibilityState === "visible" && void reload(), REFRESH_MS);
+    return () => clearInterval(timer);
+  }, [reload]);
+
+  // A failed check is retried on the next round, and wallet problems already show on the agent's card.
+  useEffect(() => {
+    const settle = () => {
+      if (document.visibilityState === "visible") void api("payments/refresh", "POST").then(reload, () => undefined);
+    };
+    settle();
+    const timer = setInterval(settle, SETTLE_MS);
     return () => clearInterval(timer);
   }, [reload]);
 

@@ -2,7 +2,7 @@
  * Drives a running ZapKit app over HTTP with two real test wallets. Set
  * ZAPKIT_URL, LIVE_NWC_BUYER and LIVE_NWC_SELLER. Refuses to run on mainnet.
  */
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import type { AgentView, PaymentView, ServiceView, StateView } from "../lib/types";
 import { NwcBackend, readL402Challenge, formatAuthorization } from "../src/index";
 
@@ -70,6 +70,22 @@ describe.skipIf(!ZAPKIT_URL || !LIVE_NWC_BUYER || !LIVE_NWC_SELLER)("the app", {
     const headers = { Authorization: formatAuthorization(macaroon, payment.preimage) };
     const answers = await Promise.all([1, 2, 3].map(() => fetch(url, { headers })));
     expect(answers.map((answer) => answer.status).sort()).toEqual([200, 401, 401]);
+  });
+
+  it("settles paid invoices in the background and leaves unpaid quotes out", async () => {
+    const invoice = await call<PaymentView>("POST", `agents/${seller}/invoices`, { amountSats: 3 });
+    const paid = await call<PaymentView>("POST", `agents/${buyer}/payments`, { destination: invoice.data.bolt11 });
+    expect(paid.data.status, JSON.stringify(paid.data)).toBe("paid");
+    expect((await fetch(`${ZAPKIT_URL}/api/l402/${service}`)).status).toBe(402);
+    await vi.waitFor(
+      async () => {
+        await call("POST", "payments/refresh");
+        const { payments } = await state();
+        expect(payments.find(({ id }) => id === invoice.data.id)?.status).toBe("paid");
+        expect(payments.filter(({ serviceId, status }) => serviceId === service && status === "open")).toEqual([]);
+      },
+      { timeout: 30_000, interval: 1_000 },
+    );
   });
 
   it("holds the daily limit when payments arrive together", async () => {

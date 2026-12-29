@@ -16,6 +16,7 @@ import {
   l402Fetch,
   preimageMatches,
   readL402Challenge,
+  requestLnurlInvoice,
   verifyL402Credential,
 } from "../src/index";
 
@@ -75,6 +76,37 @@ describe.skipIf(!LIVE_NWC_BUYER || !LIVE_NWC_SELLER)("real payments", { timeout:
     const invoice = await seller.createInvoice({ amountSats: 11 });
     await expect(wallet.payInvoice(invoice.bolt11)).rejects.toThrow(/limit per payment/);
     expect(await buyer.lookupPayment(invoice.paymentHash)).toEqual({ state: "not_found" });
+  });
+
+  it("pays a lightning address", async () => {
+    const lnurl = createServer(async (request, response) => {
+      const { pathname, searchParams } = new URL(request.url!, "https://pay.example.com");
+      if (pathname === "/.well-known/lnurlp/chanda") {
+        response.end(
+          JSON.stringify({
+            tag: "payRequest",
+            callback: "https://pay.example.com/invoice",
+            minSendable: 1_000,
+            maxSendable: 100_000,
+            metadata: JSON.stringify([["text/plain", "Pay Chanda"]]),
+          }),
+        );
+        return;
+      }
+      const { bolt11 } = await seller.createInvoice({ amountSats: Number(searchParams.get("amount")) / 1000 });
+      response.end(JSON.stringify({ pr: bolt11, routes: [] }));
+    }).listen(0, "127.0.0.1");
+    await new Promise((resolve) => lnurl.once("listening", resolve));
+    const local = `http://127.0.0.1:${(lnurl.address() as AddressInfo).port}`;
+    const viaLocal: typeof fetch = (url, init) => fetch(String(url).replace("https://pay.example.com", local), init);
+    try {
+      await expect(requestLnurlInvoice("chanda@pay.example.com", 101, viaLocal)).rejects.toThrow(/between 1 and 100/);
+      const { bolt11, description } = await requestLnurlInvoice("chanda@pay.example.com", 9, viaLocal);
+      expect(description).toBe("Pay Chanda");
+      expect((await buyer.payInvoice(bolt11)).amountSats).toBe(9);
+    } finally {
+      lnurl.close();
+    }
   });
 
   it("buys from an L402 server, once per payment", async () => {

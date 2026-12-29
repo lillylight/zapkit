@@ -20,8 +20,14 @@ const VIEW = `id, agent_id as "agentId", service_id as "serviceId", direction, s
 
 const TODAY = "(now() at time zone 'utc')::date";
 
+/** Leaves out what a service quoted to callers who never paid, since anyone can ask for a quote. */
 export function listPayments(owner: string): Promise<PaymentView[]> {
-  return sql<PaymentView>(`select ${VIEW} from payments where owner = $1 order by created_at desc limit 100`, [owner]);
+  return sql<PaymentView>(
+    `select ${VIEW} from payments
+     where owner = $1 and not (service_id is not null and status in ('open', 'expired'))
+     order by created_at desc limit 100`,
+    [owner],
+  );
 }
 
 export async function getPayment(owner: string, id: string): Promise<PaymentView> {
@@ -216,6 +222,18 @@ export async function refreshPayment(owner: string, id: string): Promise<Payment
     await settlePayment(id, { status: "failed", error: payment.error ?? "The wallet did not make this payment" });
   }
   return getPayment(owner, id);
+}
+
+/** Rechecks the newest unsettled payments, so they settle without anyone opening them. */
+export async function refreshUnsettled(owner: string): Promise<void> {
+  const unsettled = await sql<{ id: string }>(
+    `select p.id from payments p join agents a on a.id = p.agent_id and a.archived_at is null
+     where p.owner = $1 and (p.status in ('pending', 'unknown')
+       or (p.status = 'open' and p.expires_at > now() - interval '1 hour'))
+     order by p.created_at desc limit 10`,
+    [owner],
+  );
+  await Promise.allSettled(unsettled.map(({ id }) => refreshPayment(owner, id)));
 }
 
 export async function agentBalance(owner: string, agentId: string) {
